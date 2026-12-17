@@ -300,3 +300,14 @@ function barFigure(m, reasons) {
   if (top === "tmp" && m.tmp) return { kind: "tmp", value: m.tmp.used }
   return { kind: "zram", value: zramPercent(m) }
 }
+
+// How long until the next sample. Reading /proc is cheap, so once memory is
+// within ten points of the warning line, or an alert is up, munin samples
+// every second: fast enough to see a runaway process cross the warning band.
+function pollMs(m, level, c) {
+  var slow = c.pollSeconds * 1000
+  if (level !== LEVEL_OK) return 1000
+  if (m && m.memory && m.memory.total > 0
+      && 100 * m.memory.available / m.memory.total < c.availWarnPercent + 10) return 1000
+  return slow
+}

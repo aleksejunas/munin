@@ -182,3 +182,15 @@ test("the bar shows the number behind the most serious reason", () => {
   assert.deepEqual(plain(M.barFigure(m, ["swap"])), { kind: "swap", value: 0 })
   assert.equal(M.barFigure(null, []).kind, "zram")
 })
+
+// Found on the VM: a process eating 100 MiB/s crossed the whole warning
+// band (15 % to 7 % of 3.9 GiB) between two samples four seconds apart.
+test("sampling speeds up once memory gets tight or an alert is up", () => {
+  const c = M.config(null)
+  const m = (availPercent) => ({ memory: { total: 1000, available: availPercent * 10 } })
+  assert.equal(M.pollMs(m(60), M.LEVEL_OK, c), 4000)
+  assert.equal(M.pollMs(m(24), M.LEVEL_OK, c), 1000)
+  assert.equal(M.pollMs(m(60), M.LEVEL_WARNING, c), 1000)
+  assert.equal(M.pollMs(null, M.LEVEL_OK, c), 4000)
+  assert.equal(M.pollMs(m(60), M.LEVEL_OK, M.config({ pollSeconds: 10 })), 10000)
+})

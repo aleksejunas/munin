@@ -40,6 +40,9 @@ Item {
   property var reasons: []
   property int calmSamples: 0
   property int sampleCount: 0
+  property double lastTmpSample: 0
+  // Faster sampling near the warning line (see Model.pollMs).
+  readonly property int pollMs: Model.pollMs(metrics, level, config)
   property double now: Date.now()
 
   readonly property string levelName: Model.levelName(level)
@@ -91,8 +94,13 @@ Item {
     }
     mmStatFile.reload()
 
-    // /tmp moves slowly; a `stat -f` every fourth sample is plenty.
-    if (sampleCount % 4 === 0 && !tmpProcess.running) tmpProcess.running = true
+    // /tmp moves slowly; a `stat -f` every 15 seconds is plenty, however
+    // fast the rest is sampled.
+    var started = Date.now()
+    if (started - lastTmpSample >= 15000 && !tmpProcess.running) {
+      lastTmpSample = started
+      tmpProcess.running = true
+    }
     sampleCount++
 
     var zram = swap.zram
@@ -117,7 +125,8 @@ Item {
 
   function applyLevel(result) {
     var previous = level
-    var next = Model.nextLevel(level, result.level, calmSamples, 3)
+    // A level falls only after about 12 calm seconds, at any sample rate.
+    var next = Model.nextLevel(level, result.level, calmSamples, Math.max(3, Math.ceil(12000 / pollMs)))
     calmSamples = next.calm
     reasons = result.reasons
     if (next.level === level) return
@@ -211,7 +220,7 @@ Item {
   }
 
   Timer {
-    interval: root.config.pollSeconds * 1000
+    interval: root.pollMs
     running: true
     repeat: true
     triggeredOnStart: true

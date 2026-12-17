@@ -72,7 +72,7 @@ Change them in the bar settings, on munin's entry.
 | `notify`          | true    | Notify when the level rises                |
 | `autoOpen`        | true    | Open the panel by itself at critical       |
 | `cooldownMinutes` | 10      | Minutes between repeated alerts            |
-| `pollSeconds`     | 4       | Seconds between samples                    |
+| `pollSeconds`     | 4       | Seconds between samples (1 when tight)     |
 | `scratchAgeHours` | 12      | Scratchpads count as old after (hours)     |
 | `processCount`    | 8       | Apps listed in the panel                   |
 
