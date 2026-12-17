@@ -269,10 +269,12 @@ function simulate(name, real) {
   m.disk = m.disk || { size: 16 * GiB, used: 0 }
   m.psi = m.psi || { someAvg10: 0, fullAvg10: 0 }
   m.tmp = m.tmp || { size: 8 * GiB, used: 0 }
+  // Only ever worse than the real numbers, so a simulation, forgotten or
+  // started by another program, can never hide real pressure.
   var critical = name === "critical"
-  m.zram.used = Math.round(m.zram.size * (critical ? 0.95 : 0.8))
-  m.zram.memUsed = Math.round(m.zram.used / 3)
-  m.memory.available = Math.round(m.memory.total * (critical ? 0.03 : 0.1))
+  m.zram.used = Math.max(m.zram.used, Math.round(m.zram.size * (critical ? 0.95 : 0.8)))
+  m.zram.memUsed = Math.max(m.zram.memUsed, Math.round(m.zram.used / 3))
+  m.memory.available = Math.min(m.memory.available, Math.round(m.memory.total * (critical ? 0.03 : 0.1)))
   if (critical) {
     // Only a machine with a swapfile can page to it.
     if (m.disk.size > 0) m.disk.used = Math.min(m.disk.size, Math.max(m.disk.used, 700 * MIB))

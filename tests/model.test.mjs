@@ -164,7 +164,7 @@ test("available thresholds are clamped and ordered", () => {
 })
 
 test("simulating on a machine without a swapfile invents no disk swap", () => {
-  const real = { memory: { total: 4 << 30, available: 3 << 30 }, zram: { size: 4 << 30, used: 0, memUsed: 0 },
+  const real = { memory: { total: 4 * 2 ** 30, available: 3 * 2 ** 30 }, zram: { size: 4 * 2 ** 30, used: 0, memUsed: 0 },
     disk: { size: 0, used: 0 }, psi: { someAvg10: 0 }, tmp: { size: 0, used: 0 } }
   const m = M.simulate("critical", real)
   assert.equal(m.disk.used, 0)
@@ -203,4 +203,21 @@ test("reasons stay while the level is held up by the calm period", () => {
   assert.deepEqual(plain(M.shownReasons(["available"], calm, M.LEVEL_OK)), [])
   const now = { level: M.LEVEL_WARNING, reasons: ["psi"] }
   assert.deepEqual(plain(M.shownReasons(["available"], now, M.LEVEL_WARNING)), ["psi"])
+})
+
+// A simulation must never hide real pressure: "simulate warning" on a
+// machine that is really critical has to stay critical.
+test("a simulation only ever makes things look worse", () => {
+  const c = M.config(null)
+  const total = 4 * 2 ** 30
+  const real = { memory: { total, available: Math.round(total * 0.02) },
+    zram: { size: total, used: Math.round(total * 0.97), memUsed: 1 * 2 ** 30 },
+    disk: { size: 8 * 2 ** 30, used: 2 * 2 ** 30 }, psi: { someAvg10: 40 }, tmp: { size: 0, used: 0 } }
+  const sim = M.simulate("warning", real)
+  assert.equal(M.evaluate(real, c).level, M.LEVEL_CRITICAL)
+  assert.equal(M.evaluate(sim, c).level, M.LEVEL_CRITICAL)
+  assert.ok(sim.memory.available <= real.memory.available)
+  assert.ok(sim.zram.used >= real.zram.used)
+  assert.ok(sim.psi.someAvg10 >= real.psi.someAvg10)
+  assert.ok(sim.disk.used >= real.disk.used)
 })

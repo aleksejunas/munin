@@ -83,7 +83,7 @@ omarchy-shell munin toggle        # open or close the panel
 omarchy-shell munin status        # level and numbers as JSON
 omarchy-shell munin snooze 30     # no alerts for 30 minutes
 omarchy-shell munin unsnooze
-omarchy-shell munin simulate critical   # try the alert; "off" ends it
+omarchy-shell munin simulate critical   # try the alert; "off" or 10 min ends it
 omarchy-shell munin resetAlerts   # forget cooldowns, for testing
 ```
 

@@ -36,6 +36,7 @@ Item {
   property var metrics: null
   // "warning" or "critical" while `simulate` is driving the numbers.
   property string simulation: ""
+  property double simulationUntil: 0
   property int level: Model.LEVEL_OK
   property var reasons: []
   property int calmSamples: 0
@@ -117,6 +118,7 @@ Item {
       psi: Model.parsePsi(psiFile.text()),
       tmp: tmpUsage
     }
+    if (simulation && m.time > simulationUntil) simulation = ""
     if (simulation) m = Model.simulate(simulation, m) || m
     metrics = m
     now = m.time
@@ -197,8 +199,12 @@ Item {
     now = Date.now()
   }
 
+  // A simulation ends by itself after ten minutes, so a forgotten one
+  // doesn't keep the bar red (it can never hide real pressure: see
+  // Model.simulate).
   function simulate(name) {
     simulation = Model.SIMULATIONS.indexOf(name) !== -1 ? name : ""
+    simulationUntil = simulation ? Date.now() + 10 * 60000 : 0
     sample()
   }
 
