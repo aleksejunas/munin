@@ -107,6 +107,9 @@ python3 -I tests/check_repo.py
 omarchy plugin validate .
 ```
 
+CI also runs the marketplace's own security scan on every pushed commit;
+`tests/marketplace_baseline.mjs` explains how to run it by hand.
+
 ## License
 
 [MIT](LICENSE)

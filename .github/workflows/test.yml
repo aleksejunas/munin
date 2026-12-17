@@ -40,3 +40,35 @@ jobs:
           set -euo pipefail
           for f in manifest.json i18n/*.json; do jq empty "$f"; done
           test -x bin/munin
+
+  marketplace-baseline:
+    # The marketplace's own security scan, pinned to one of its commits, on
+    # this commit. Fails unless it passes with nothing to review, which is
+    # what lets a listing or an update verify itself.
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      MARKETPLACE_COMMIT: 632a5fbb9d0b9437395a267cb312f09dffd5c0c2
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: munin
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: omacom/omarchy-plugin-marketplace
+          ref: ${{ env.MARKETPLACE_COMMIT }}
+          path: marketplace
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Install the scanner's dependencies
+        working-directory: marketplace
+        run: npm ci --ignore-scripts
+      - name: Scan this commit
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          MUNIN: ${{ github.workspace }}/munin
+        run: node munin/tests/marketplace_baseline.mjs "$PWD/marketplace" "$GITHUB_REPOSITORY" "$GITHUB_SHA"
