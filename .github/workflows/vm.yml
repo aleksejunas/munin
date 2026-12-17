@@ -1,0 +1,85 @@
+name: Omarchy VM
+
+# Installs munin on a real Omarchy: the current release's VM image, booted
+# fresh, with this commit's files. Looks at the widget in each state, runs
+# the alert with simulated numbers, then fills memory for real and checks
+# that munin warned before disk swap passed 100 MiB. Screenshots, the
+# pressure log and the journal are kept as artifacts.
+#
+# Weekly as well, so a change in the shell that munin builds on shows up
+# here before users see it.
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+  schedule:
+    - cron: "23 5 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vm-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  vm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      SITE: https://nightly.omarchy.org
+      QEMU_IMAGE: ghcr.io/omacom/omarchy-ci-qemu:latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Fetch the release VM image
+        run: |
+          set -euo pipefail
+          docker pull -q "$QEMU_IMAGE" >/dev/null &
+          pull=$!
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends aria2
+          curl -fsS --retry 3 -o /tmp/latest.json "$SITE/stable/latest.json"
+          jq -r '"Image: Omarchy \(.omarchy_version), kernel \(.kernel)"' /tmp/latest.json | tee -a "$GITHUB_STEP_SUMMARY"
+          dest=/dev/shm/image
+          mkdir -p "$dest"
+          unpacked=$(jq -r .vm.unpacked /tmp/latest.json)
+          for file in vmlinuz initrd cmdline; do
+            curl -fsS --retry 3 -o "$dest/$file" "$unpacked$file"
+          done
+          aria2c --quiet -x 16 -s 16 -d "$dest" -o base.qcow2 "$(jq -r .vm.url /tmp/latest.json)"
+          (cd "$dest" && echo "$(jq -r .vm.sha256 /tmp/latest.json)  base.qcow2" | sha256sum -c -)
+          wait "$pull"
+
+      - name: Run munin in the VM
+        run: |
+          set -euo pipefail
+          sudo chmod 0666 /dev/kvm
+          git archive --prefix=munin/ -o munin.tar HEAD
+          docker run --rm --device /dev/kvm --tmpfs /tmp:rw,size=2g \
+            -v "$PWD:/w" -v /dev/shm/image:/image:ro -w /w \
+            -e VM_STATE_DIR=/tmp -e MEM=4G -e SMP=2 -e MUNIN_TAR=/w/munin.tar \
+            "$QEMU_IMAGE" bash -euo pipefail -c '
+              tests/vm/run /image /w/vm-out
+            '
+
+      - name: Summary
+        if: always()
+        run: |
+          sudo chown -R "$(id -u):$(id -g)" vm-out 2>/dev/null || true
+          {
+            echo '```'
+            cat vm-out/out/pressure-summary.txt 2>/dev/null || echo "no pressure summary"
+            grep -E '^(ok|FAIL) ' vm-out/run.log 2>/dev/null || true
+            echo '```'
+          } >>"$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: munin-vm
+          path: vm-out
+          retention-days: 14

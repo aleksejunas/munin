@@ -1,0 +1,82 @@
+#!/bin/bash
+# Boots a throwaway copy of an Omarchy release VM image, copies this
+# checkout's plugin files in, runs tests/vm/inside.sh in the desktop session
+# and brings ~/out back. Modelled on Omarchy's own test/ci-vm.
+#
+#   tests/vm/run <image_dir> <out_dir>
+#
+# image_dir holds base.qcow2 with vmlinuz, initrd and cmdline beside it.
+# Env: MEM (default 4G), SMP (default 2), VM_STATE_DIR (default /var/tmp).
+set -euo pipefail
+image=$1 out=$2
+repo=$(cd "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
+state=$(mktemp -d "${VM_STATE_DIR:-/var/tmp}/munin-vm.XXXXXX")
+port=$(( 20000 + RANDOM % 10000 ))
+mkdir -p "$out"
+started=$SECONDS
+seconds() { echo $(( SECONDS - started )); }
+
+ssh_vm() {
+  ssh -i "$state/id_ed25519" -p "$port" -o BatchMode=yes -o IdentitiesOnly=yes \
+    -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+    -o ConnectTimeout="${CONNECT_TIMEOUT:-5}" -o LogLevel=ERROR \
+    -o ControlMaster=auto -o ControlPath="$state/ssh.sock" -o ControlPersist=600 omarchy@127.0.0.1 "$@"
+}
+cleanup() {
+  ssh -o ControlPath="$state/ssh.sock" -O exit omarchy@127.0.0.1 2>/dev/null || true
+  [[ -f $state/qemu.pid ]] && kill "$(cat "$state/qemu.pid")" 2>/dev/null || true
+  rm -rf "$state"
+}
+trap cleanup EXIT
+
+ssh-keygen -q -t ed25519 -N '' -C munin-vm -f "$state/id_ed25519"
+keys=$(printf 'd /home/omarchy/.ssh 0700 omarchy omarchy -\nf+ /home/omarchy/.ssh/authorized_keys 0600 omarchy omarchy - %s\n' \
+  "$(cat "$state/id_ed25519.pub")" | base64 -w0)
+qemu-img create -qf qcow2 -b "$(realpath "$image/base.qcow2")" -F qcow2 "$state/run.qcow2"
+qemu-system-x86_64 -cpu host -enable-kvm -machine q35,accel=kvm -smp "${SMP:-2}" -m "${MEM:-4G}" \
+  -kernel "$image/vmlinuz" -initrd "$image/initrd" \
+  -append "$(cat "$image/cmdline") systemd.tty.term.console=dumb" \
+  -uuid "$(cat /proc/sys/kernel/random/uuid)" \
+  -drive "file=$state/run.qcow2,format=qcow2,if=none,id=d0,cache=unsafe,discard=unmap" -device virtio-blk-pci,drive=d0 \
+  -smbios "type=11,value=io.systemd.credential.binary:tmpfiles.extra=$keys" \
+  -device virtio-vga -device virtio-rng-pci -display none \
+  -netdev "user,id=n0,hostfwd=tcp:127.0.0.1:$port-:22" -device virtio-net-pci,netdev=n0 \
+  -pidfile "$state/qemu.pid" -daemonize
+
+until CONNECT_TIMEOUT=1 ssh_vm true 2>/dev/null; do
+  (( $(seconds) < 300 )) || { echo "vm: no SSH after 300 s" >&2; exit 1; }
+  sleep 0.5
+done
+echo "vm: SSH after $(seconds) s"
+until ssh_vm 'systemctl --user show-environment | grep -q ^HYPRLAND_INSTANCE_SIGNATURE='; do
+  (( $(seconds) < 300 )) || { echo "vm: no desktop session after 300 s" >&2; exit 1; }
+  sleep 0.5
+done
+ssh_vm 'systemd-run --user --quiet --collect --wait omarchy-toggle-idle stay-awake' >/dev/null || true
+echo "vm: desktop up after $(seconds) s"
+
+# The files a user would get from git: what is committed, nothing else.
+# MUNIN_TAR, when set, is that archive made beforehand (for a container
+# without git).
+if [[ -n ${MUNIN_TAR:-} ]]; then
+  ssh_vm 'tar xf - -C ~' <"$MUNIN_TAR"
+else
+  git -C "$repo" archive --prefix=munin/ HEAD | ssh_vm 'tar xf - -C ~'
+fi
+ssh_vm 'systemd-run --user --quiet --collect bash -c "~/munin/tests/vm/inside.sh >~/run.log 2>&1; echo \$? >~/rc.next && mv ~/rc.next ~/rc"'
+
+until ssh_vm '[[ -s ~/rc ]]' 2>/dev/null; do
+  if (( $(seconds) >= ${VM_TIMEOUT:-900} )); then
+    echo "vm: tests did not finish in time" >&2
+    break
+  fi
+  sleep 3
+done
+ssh_vm 'cat ~/run.log' >"$out/run.log" 2>&1 || true
+ssh_vm 'tar cf - -C ~ out' | tar xf - --no-same-owner -C "$out" || true
+ssh_vm 'journalctl -k -b --no-pager | grep -iE "oom|killed process"' >"$out/kernel-oom.txt" 2>&1 || true
+ssh_vm 'journalctl --user -b --no-pager' >"$out/user-journal.txt" 2>&1 || true
+cat "$out/run.log"
+rc=$(ssh_vm 'cat ~/rc' 2>/dev/null || echo timeout)
+echo "vm: done after $(seconds) s, rc=$rc"
+[[ $rc == 0 ]]
