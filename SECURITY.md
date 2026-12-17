@@ -59,10 +59,21 @@ get an answer within a week.
 
 ## Tests
 
-`tests/test_helper.py` attacks the helper with real child processes, hostile
-process names, symlink swaps, foreign folder modes, recycled start times,
-corrupt and linked state files and a fake herdr that returns hostile JSON.
-CI runs it on every push.
+- `tests/test_helper.py` attacks the helper with real child processes,
+  hostile process names, symlink swaps, foreign folder modes, recycled
+  start times, corrupt and linked state files, and a fake herdr that parses
+  options exactly like the real one and returns hostile JSON.
+- `tests/fuzz_helper.py` and `tests/fuzz.test.mjs` feed every parser, every
+  command and the level logic random and hostile input from a fixed seed,
+  and check that nothing raises, nothing unclean reaches the panel, nothing
+  but `claude --resume <uuid>` is ever run, and no signal is ever sent to a
+  process that was not named exactly.
+- `tests/check_repo.py` keeps every text field plain and every runtime file
+  free of what the marketplace's security baseline flags.
+- CI runs all of these on every push, plus the marketplace's own security
+  baseline, CodeQL and shellcheck; weekly, a VM test fills memory on the
+  current Omarchy release and checks that munin warns, then goes critical,
+  before the kernel has to kill anything.
 
 ## Limits
 
