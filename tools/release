@@ -1,0 +1,157 @@
+#!/bin/bash
+# Releases munin: checks, version bump, signed tag, CI, and the request that
+# lets the Omarchy marketplace verify the new commit.
+#
+#   tools/release 0.2.0
+#   tools/release --verify    only step 5, for the newest tag on main
+#
+# Before running it, write the release notes under "## 0.2.0 (unreleased)"
+# in CHANGELOG.md. The script then:
+#
+#   1. checks it is on an up-to-date, clean main and the version is new
+#   2. runs every test (the pre-push hook) and omarchy plugin validate
+#   3. sets the version in manifest.json and the date in CHANGELOG.md,
+#      commits, tags vX.Y.Z (signed) and pushes both
+#   4. waits for CI on that commit, including the marketplace's own scan
+#   5. if munin is listed, shows the "Plugin verification" request for the
+#      new commit and sends it only when you answer y
+#
+# Nothing is pushed or sent before every check has passed. Stop it with
+# Ctrl-C at any point before step 3 and nothing has changed.
+set -euo pipefail
+
+repo=aleksejunas/munin
+marketplace=omacom/omarchy-plugin-marketplace
+root=$(cd "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+cd "$root"
+
+say() { printf '\n\033[1m%s\033[0m\n' "$*"; }
+die() { printf '\033[31merror:\033[0m %s\n' "$*" >&2; exit 1; }
+
+# The body of the marketplace's "Plugin verification" form for one commit.
+verification_body() {
+  cat <<EOF
+### Verification action
+
+Verify and publish a newer upstream commit
+
+### Plugin ID
+
+$1
+
+### Repository URL
+
+https://github.com/$repo
+
+### Target commit
+
+$2
+
+### Verification acknowledgment
+
+- [x] I understand that only the exact target commit can become a verified marketplace snapshot and that verification is not a security audit.
+
+### Standard installation acknowledgment
+
+- [x] I confirm that this listed root plugin supports the standard Omarchy installation path and does not require manual setup.
+EOF
+}
+
+# Step 5: ask the marketplace to verify a commit, if munin is listed and the
+# listing is on another commit. Shows the request and sends it only on y.
+verify() {
+  local id=$1 commit=$2 listed title body answer
+  listed=$(gh api "repos/$marketplace/contents/registry.json" -H "Accept: application/vnd.github.raw" 2>/dev/null \
+    | jq -r --arg r "https://github.com/$repo" '.sources[] | select(.repo == $r) | .listingValidatedCommit' || true)
+  if [[ -z $listed ]]; then
+    echo "munin is not listed yet, so there is nothing to verify."
+    echo "Once the submission is approved, the listing starts from the commit it approved."
+    return 0
+  fi
+  if [[ $listed == "$commit" ]]; then
+    echo "the marketplace already lists $commit"
+    return 0
+  fi
+  title="[Verify]: munin — newer upstream commit"
+  body=$(verification_body "$id" "$commit")
+  echo "listed: $listed"
+  echo "new:    $commit"
+  echo
+  echo "This would be sent to $marketplace as a new issue:"
+  echo "----------------------------------------------------------------"
+  printf '%s\n\n%s\n' "$title" "$body"
+  echo "----------------------------------------------------------------"
+  read -r -p "Send it? [y/N] " answer
+  if [[ $answer == [yY] ]]; then
+    gh issue create -R "$marketplace" --title "$title" --body "$body"
+  else
+    echo "Not sent. To send it later: tools/release --verify"
+  fi
+}
+
+for tool in git gh jq node python3; do
+  command -v "$tool" >/dev/null || die "$tool is missing"
+done
+id=$(jq -r .id manifest.json)
+
+if [[ ${1:-} == --verify ]]; then
+  git fetch -q origin main --tags
+  tag=$(git describe --tags --abbrev=0 origin/main 2>/dev/null) || die "no release tag on main"
+  say "Marketplace verification for $tag"
+  verify "$id" "$(git rev-list -n 1 "$tag")"
+  exit 0
+fi
+
+version=${1:-}
+[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "usage: tools/release X.Y.Z | tools/release --verify"
+tag="v$version"
+current=$(jq -r .version manifest.json)
+
+say "1. Checking the repository"
+[[ $(git branch --show-current) == main ]] || die "not on main"
+[[ -z $(git status --porcelain) ]] || die "uncommitted changes; commit or stash them first"
+git fetch -q origin main --tags
+[[ $(git rev-parse HEAD) == $(git rev-parse origin/main) ]] || die "main differs from origin/main; pull or push first"
+if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then die "$tag already exists"; fi
+newest=$(printf '%s\n%s\n' "$current" "$version" | sort -V | tail -1)
+[[ $version != "$current" && $newest == "$version" ]] || die "$version is not newer than $current"
+grep -qx "## $version (unreleased)" CHANGELOG.md \
+  || die "CHANGELOG.md has no '## $version (unreleased)' section with the release notes"
+echo "releasing $id $current -> $version"
+
+say "2. Running the tests"
+.githooks/pre-push
+if command -v omarchy >/dev/null; then
+  omarchy plugin validate . >/dev/null || die "omarchy plugin validate failed"
+  echo "omarchy plugin validate: ok"
+fi
+
+say "3. Committing, tagging and pushing $tag"
+manifest=$(jq --arg v "$version" '.version = $v' manifest.json)
+printf '%s\n' "$manifest" >manifest.json
+sed -i "s/^## $version (unreleased)\$/## $version ($(date +%F))/" CHANGELOG.md
+git add manifest.json CHANGELOG.md
+git commit -q -m "Release $version"
+git tag -s "$tag" -m "munin $version"
+git push -q origin main
+git push -q origin "$tag"
+commit=$(git rev-parse HEAD)
+echo "pushed $commit as $tag"
+
+say "4. Waiting for CI on $commit"
+run=""
+for _ in $(seq 60); do
+  run=$(gh run list -R "$repo" -w Tests -c "$commit" --json databaseId -q '.[0].databaseId' 2>/dev/null || true)
+  [[ -n $run ]] && break
+  sleep 5
+done
+[[ -n $run ]] || die "CI did not start for $commit"
+if ! gh run watch "$run" -R "$repo" --exit-status >/dev/null; then
+  die "CI failed: https://github.com/$repo/actions/runs/$run (the tag is pushed; fix it and release a new version)"
+fi
+echo "CI passed, including the marketplace's security baseline"
+vm=$(gh run list -R "$repo" -w "Omarchy VM" -L 1 --json url -q '.[0].url' 2>/dev/null || true)
+if [[ -n $vm ]]; then echo "the VM test runs on its own: $vm"; fi
+
+say "5. Marketplace verification"
+verify "$id" "$commit"

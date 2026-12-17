@@ -123,6 +123,19 @@ CI runs the tests on every push, plus the marketplace's own security scan;
 job installs munin on the current Omarchy release in a VM and fills its
 memory for real (`tests/vm/`).
 
+## Releasing
+
+Write the notes under `## X.Y.Z (unreleased)` in `CHANGELOG.md`, then:
+
+```sh
+tools/release X.Y.Z
+```
+
+It runs every test, bumps the version, tags and pushes, waits for CI, and
+then shows the marketplace's verification request for the new commit,
+sending it only if you say yes. `tools/release --verify` does that last
+step alone for the newest tag.
+
 ## License
 
 [MIT](LICENSE)
