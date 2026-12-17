@@ -51,6 +51,10 @@ omarchy-shell munin simulate off >/dev/null
 omarchy-shell munin close >/dev/null
 sleep 2
 
+# The simulated level settles over a few calm samples; start from ok.
+for _ in $(seq 60); do [[ $(status | jq -r .level) == ok ]] && break; sleep 1; done
+check bash -c "[[ \$(omarchy-shell munin status | jq -r .level) == ok ]]"
+
 # Real pressure. Pages are half random, half zero, so zram compresses them
 # about as well as ordinary program memory. Grow until munin is critical
 # for a while or the machine is nearly out, never further.
@@ -77,12 +81,14 @@ while time.monotonic() - start < 300:
         (m.get("psi") or {}).get("someAvg10", ""), s.get("level", "")
     )) + "\n")
     log.flush()
+    if available and available < 150:
+        log.write("# stopped: under 150 MiB available\n")
+        break
     if s.get("level") == "critical":
+        # Hold what is allocated; munin should stay critical and open.
         critical_since = critical_since or time.monotonic()
         if time.monotonic() - critical_since > 15:
             break
-    elif available and available < 150:
-        break
     else:
         held.append(chunk())
     time.sleep(0.5)
@@ -98,18 +104,37 @@ status >"$out/status-end.json"
 # What the run showed.
 python3 -I - "$out/pressure.csv" >"$out/pressure-summary.txt" <<'PY'
 import csv, sys
-rows = list(csv.DictReader(open(sys.argv[1])))
-first = lambda level: next((r for r in rows if r["level"] == level), None)
-warn, crit = first("warning") or first("critical"), first("critical")
+lines = open(sys.argv[1]).read().splitlines()
+rows = list(csv.DictReader(l for l in lines if not l.startswith("#")))
+total = None
+first = lambda *levels: next((r for r in rows if r["level"] in levels), None)
+warn, crit = first("warning", "critical"), first("critical")
+mib = lambda r, k: int(float(r[k] or 0))
 print(f"samples: {len(rows)}")
 for name, row in (("warning", warn), ("critical", crit)):
     print(f"{name}: " + (f"at {row['seconds']} s, {row['allocated_mib']} MiB allocated, disk swap {row['disk_swap_mib']} MiB, zram {row['zram_used_mib']} MiB, available {row['available_mib']} MiB" if row else "never"))
-print("max disk swap during run:", max(int(r["disk_swap_mib"] or 0) for r in rows) if rows else 0, "MiB")
-ok = warn is not None and int(warn["disk_swap_mib"] or 0) <= 100
-print("RESULT", "warned before disk swap passed 100 MiB" if ok else "did NOT warn in time")
-sys.exit(0 if ok else 1)
+start_avail = mib(rows[0], "available_mib") if rows else 0
+has_disk_swap = any(mib(r, "disk_swap_mib") > 0 for r in rows)
+print("max disk swap during run:", max((mib(r, "disk_swap_mib") for r in rows), default=0), "MiB")
+print("stopped by the emergency limit" if any(l.startswith("# stopped") for l in lines) else "stopped after critical held")
+problems = []
+if rows and rows[0]["level"] != "ok":
+    problems.append("did not start from ok")
+if warn is None:
+    problems.append("never warned")
+elif has_disk_swap and mib(warn, "disk_swap_mib") > 100:
+    problems.append("warned only after disk swap passed 100 MiB")
+elif mib(warn, "available_mib") < 0.1 * 3900:
+    problems.append("warned only with under 10 % of memory left")
+if crit is None:
+    problems.append("never reached critical before the emergency limit")
+for p in problems:
+    print("PROBLEM", p)
+print("RESULT", "ok" if not problems else "failed")
+sys.exit(1 if problems else 0)
 PY
-check test $? -eq 0
+summary=$?
+check test "$summary" -eq 0
 cat "$out/pressure-summary.txt"
 check bash -c "jq -e '.level' '$out/status-end.json' >/dev/null"
 journalctl --user -b --no-pager | grep -iE "munin|$id" >"$out/journal.txt" || true
