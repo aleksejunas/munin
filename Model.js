@@ -1,0 +1,275 @@
+.pragma library
+
+// Pure functions for munin: parsing /proc and /sys text, settings, and
+// deciding the warning level. Kept free of QML so tests/model.test.mjs can
+// run them under node.
+
+// The plugin id, as in manifest.json. Every QML file reads it from here.
+var PLUGIN_ID = "io.github.aleksejunas.munin"
+
+var LEVEL_OK = 0
+var LEVEL_WARNING = 1
+var LEVEL_CRITICAL = 2
+
+var MIB = 1024 * 1024
+
+var DEFAULTS = {
+  pollSeconds: 4,
+  zramWarnPercent: 75,
+  zramCritPercent: 90,
+  swapWarnMiB: 100,
+  swapCritMiB: 512,
+  tmpWarnMiB: 1536,
+  psiWarn: 5,
+  psiCrit: 15,
+  notify: true,
+  autoOpen: true,
+  cooldownMinutes: 10,
+  scratchAgeHours: 12,
+  processCount: 8
+}
+
+function num(value, fallback, min, max) {
+  var n = Number(value)
+  if (value === undefined || value === null || value === "" || isNaN(n)) n = fallback
+  return Math.min(max, Math.max(min, n))
+}
+
+function bool(value, fallback) {
+  return typeof value === "boolean" ? value : fallback
+}
+
+// The widget's settings live on its entry in the bar layout (shell.json).
+function findEntry(barConfig, id) {
+  var layout = barConfig && barConfig.layout
+  if (!layout || typeof layout !== "object") return null
+  for (var section in layout) {
+    var list = layout[section]
+    if (!Array.isArray(list)) continue
+    for (var i = 0; i < list.length; i++)
+      if (list[i] && list[i].id === id) return list[i]
+  }
+  return null
+}
+
+function config(entry) {
+  var e = entry || {}
+  var d = DEFAULTS
+  var c = {
+    pollSeconds: num(e.pollSeconds, d.pollSeconds, 2, 30),
+    zramWarnPercent: num(e.zramWarnPercent, d.zramWarnPercent, 10, 100),
+    zramCritPercent: num(e.zramCritPercent, d.zramCritPercent, 10, 100),
+    swapWarnMiB: num(e.swapWarnMiB, d.swapWarnMiB, 1, 1048576),
+    swapCritMiB: num(e.swapCritMiB, d.swapCritMiB, 1, 1048576),
+    tmpWarnMiB: num(e.tmpWarnMiB, d.tmpWarnMiB, 64, 1048576),
+    psiWarn: num(e.psiWarn, d.psiWarn, 0, 100),
+    psiCrit: num(e.psiCrit, d.psiCrit, 0, 100),
+    notify: bool(e.notify, d.notify),
+    autoOpen: bool(e.autoOpen, d.autoOpen),
+    cooldownMinutes: num(e.cooldownMinutes, d.cooldownMinutes, 1, 240),
+    scratchAgeHours: num(e.scratchAgeHours, d.scratchAgeHours, 1, 720),
+    processCount: Math.round(num(e.processCount, d.processCount, 3, 12))
+  }
+  // A critical threshold below its warning would skip the warning step.
+  c.zramCritPercent = Math.max(c.zramCritPercent, c.zramWarnPercent)
+  c.swapCritMiB = Math.max(c.swapCritMiB, c.swapWarnMiB)
+  return c
+}
+
+// ------------------------------------------------------------------ parsing
+
+function parseMeminfo(text) {
+  var values = {}
+  var lines = String(text || "").split("\n")
+  for (var i = 0; i < lines.length; i++) {
+    var m = /^(\w+):\s+(\d+)/.exec(lines[i])
+    if (m) values[m[1]] = Number(m[2]) * 1024
+  }
+  return {
+    total: values.MemTotal || 0,
+    available: values.MemAvailable || 0,
+    shmem: values.Shmem || 0
+  }
+}
+
+// /proc/swaps sizes are KiB. zram goes first by name; everything else is
+// counted as disk swap.
+function parseSwaps(text) {
+  var result = { zram: null, disk: { size: 0, used: 0 } }
+  var lines = String(text || "").split("\n")
+  for (var i = 1; i < lines.length; i++) {
+    var parts = lines[i].trim().split(/\s+/)
+    if (parts.length < 5) continue
+    var size = Number(parts[2]) * 1024
+    var used = Number(parts[3]) * 1024
+    if (isNaN(size) || isNaN(used)) continue
+    if (parts[0].indexOf("/dev/zram") === 0) {
+      if (!result.zram) result.zram = { name: parts[0], size: size, used: used }
+    } else {
+      result.disk.size += size
+      result.disk.used += used
+    }
+  }
+  return result
+}
+
+// mm_stat: orig_data_size compr_data_size mem_used_total ...
+function parseMmStat(text) {
+  var parts = String(text || "").trim().split(/\s+/)
+  function at(i) { var n = Number(parts[i]); return isNaN(n) ? 0 : n }
+  return { orig: at(0), compressed: at(1), memUsed: at(2) }
+}
+
+function parsePsi(text) {
+  var result = { someAvg10: 0, fullAvg10: 0 }
+  var lines = String(text || "").split("\n")
+  for (var i = 0; i < lines.length; i++) {
+    var m = /^(some|full)\s.*avg10=([0-9.]+)/.exec(lines[i])
+    if (m) result[m[1] + "Avg10"] = Number(m[2])
+  }
+  return result
+}
+
+// `stat -f -c '%b %f %S' /tmp`: total blocks, free blocks, block size.
+function parseStatfs(text) {
+  var parts = String(text || "").trim().split(/\s+/)
+  var blocks = Number(parts[0]), free = Number(parts[1]), bsize = Number(parts[2])
+  if (parts.length < 3 || isNaN(blocks) || isNaN(free) || isNaN(bsize)) return { size: 0, used: 0 }
+  return { size: blocks * bsize, used: (blocks - free) * bsize }
+}
+
+function zramPercent(m) {
+  return m && m.zram && m.zram.size > 0 ? m.zram.used / m.zram.size * 100 : 0
+}
+
+// ------------------------------------------------------------------ levels
+
+// Returns the level the numbers call for and the reasons behind it, as
+// catalog keys ("reason.zram", ...), most serious first.
+function evaluate(m, c) {
+  var crit = [], warn = []
+  if (!m) return { level: LEVEL_OK, reasons: [] }
+  var zp = zramPercent(m)
+  var swapMiB = m.disk ? m.disk.used / MIB : 0
+  var tmpMiB = m.tmp ? m.tmp.used / MIB : 0
+  var psiSome = m.psi ? m.psi.someAvg10 : 0
+
+  if (m.zram && zp >= c.zramCritPercent) crit.push("zram")
+  else if (m.zram && zp >= c.zramWarnPercent) warn.push("zram")
+
+  if (swapMiB > c.swapCritMiB) crit.push("swap")
+  else if (swapMiB > c.swapWarnMiB) warn.push("swap")
+
+  if (c.psiCrit > 0 && psiSome >= c.psiCrit) crit.push("psi")
+  else if (c.psiWarn > 0 && psiSome >= c.psiWarn) warn.push("psi")
+
+  if (tmpMiB > c.tmpWarnMiB) warn.push("tmp")
+
+  var level = crit.length ? LEVEL_CRITICAL : (warn.length ? LEVEL_WARNING : LEVEL_OK)
+  return { level: level, reasons: crit.concat(warn) }
+}
+
+// Rising is immediate; falling waits for `settle` calm samples in a row so a
+// level hovering on a threshold doesn't flap the bar icon or re-notify.
+function nextLevel(current, measured, calmSamples, settle) {
+  if (measured >= current) return { level: measured, calm: 0 }
+  var calm = calmSamples + 1
+  if (calm >= settle) return { level: measured, calm: 0 }
+  return { level: current, calm: calm }
+}
+
+function levelName(level) {
+  return level === LEVEL_CRITICAL ? "critical" : (level === LEVEL_WARNING ? "warning" : "ok")
+}
+
+function levelFromName(name) {
+  return name === "critical" ? LEVEL_CRITICAL : (name === "warning" ? LEVEL_WARNING : LEVEL_OK)
+}
+
+// Whether to notify, and whether to open the panel, for a level change.
+// `state` carries { lastNotified: {1: ms, 2: ms}, lastAutoOpen: ms,
+// snoozeUntil: ms }.
+function alertsFor(previous, level, now, c, state) {
+  var out = { notify: false, open: false }
+  if (level <= previous || level === LEVEL_OK) return out
+  if (now < (state.snoozeUntil || 0)) return out
+  var cooldown = c.cooldownMinutes * 60000
+  var last = (state.lastNotified && state.lastNotified[level]) || 0
+  out.notify = c.notify && now - last >= cooldown
+  out.open = level === LEVEL_CRITICAL && c.autoOpen
+    && now - (state.lastAutoOpen || 0) >= cooldown
+  return out
+}
+
+// ------------------------------------------------------------------ format
+
+// Bytes as "1.4 GiB" / "512 MiB". formatNumber localises the digits.
+function bytes(value, formatNumber) {
+  var n = Number(value) || 0
+  var fmt = typeof formatNumber === "function" ? formatNumber : function(v, d) { return v.toFixed(d) }
+  if (n >= 1024 * MIB) return fmt(n / (1024 * MIB), n >= 10 * 1024 * MIB ? 0 : 1) + " GiB"
+  if (n >= MIB) return fmt(n / MIB, 0) + " MiB"
+  return fmt(n / 1024, 0) + " KiB"
+}
+
+// Settings and labels never reach a shell, but values from the helper are
+// still bounded before they are shown.
+function plain(value, limit) {
+  var s = String(value === undefined || value === null ? "" : value)
+  s = s.replace(/[\u0000-\u001f\u007f]/g, "")
+  return s.length > limit ? s.slice(0, limit) : s
+}
+
+function parseHelper(text) {
+  try {
+    var data = JSON.parse(String(text || ""))
+    return data && typeof data === "object" ? data : null
+  } catch (e) {
+    return null
+  }
+}
+
+var WORKSPACE_ID = /^w[A-Za-z0-9]{1,16}$/
+var PID_TOKEN = /^[1-9][0-9]{0,9}:[0-9]{1,20}$/
+
+function validWorkspaceId(id) { return typeof id === "string" && WORKSPACE_ID.test(id) }
+
+function validTargets(list) {
+  var out = []
+  if (!Array.isArray(list)) return out
+  for (var i = 0; i < list.length && out.length < 64; i++)
+    if (typeof list[i] === "string" && PID_TOKEN.test(list[i])) out.push(list[i])
+  return out
+}
+
+// ------------------------------------------------------------------ simulate
+
+var SIMULATIONS = ["warning", "critical"]
+
+// Synthetic numbers for `omarchy-shell munin simulate <level>`: the real
+// sample with just enough pressure added to reach that level under the
+// default thresholds. Returns null for anything else ("off").
+function simulate(name, real) {
+  if (SIMULATIONS.indexOf(name) === -1) return null
+  var m = JSON.parse(JSON.stringify(real || {}))
+  var GiB = 1024 * MIB
+  m.memory = m.memory || { total: 16 * GiB, available: 0, shmem: 0 }
+  m.zram = m.zram || { name: "/dev/zram0", size: 8 * GiB, used: 0, orig: 0, compressed: 0, memUsed: 0 }
+  m.disk = m.disk || { size: 16 * GiB, used: 0 }
+  m.psi = m.psi || { someAvg10: 0, fullAvg10: 0 }
+  m.tmp = m.tmp || { size: 8 * GiB, used: 0 }
+  var critical = name === "critical"
+  m.zram.used = Math.round(m.zram.size * (critical ? 0.95 : 0.8))
+  m.zram.memUsed = Math.round(m.zram.used / 3)
+  m.memory.available = Math.round(m.memory.total * (critical ? 0.03 : 0.1))
+  if (critical) {
+    m.disk.used = Math.max(m.disk.used, 700 * MIB)
+    m.psi.someAvg10 = Math.max(m.psi.someAvg10, 22)
+  }
+  m.simulated = name
+  return m
+}
+
+var PARKED_KEY = /^(munin|hproj):[A-Za-z0-9._-]{1,128}$/
+
+function validParkedKey(key) { return typeof key === "string" && PARKED_KEY.test(key) }

@@ -1,0 +1,157 @@
+{
+  "schemaVersion": 1,
+  "id": "io.github.aleksejunas.munin",
+  "name": "munin",
+  "version": "0.1.0",
+  "author": "aleksejunas",
+  "description": "Warns about memory pressure before the machine swaps to disk, with a panel to park herdr workspaces, quit the biggest apps and clear old scratchpads",
+  "license": "MIT",
+  "homepage": "https://github.com/aleksejunas/munin",
+  "kinds": [
+    "service",
+    "bar-widget",
+    "overlay"
+  ],
+  "entryPoints": {
+    "service": "Service.qml",
+    "barWidget": "BarWidget.qml",
+    "overlay": "Guard.qml"
+  },
+  "barWidget": {
+    "displayName": "munin",
+    "description": "Memory pressure: calm when fine, yellow on warning, red when critical",
+    "category": "System",
+    "allowMultiple": false,
+    "defaultSection": "right",
+    "defaults": {
+      "pollSeconds": 4,
+      "zramWarnPercent": 75,
+      "zramCritPercent": 90,
+      "swapWarnMiB": 100,
+      "swapCritMiB": 512,
+      "tmpWarnMiB": 1536,
+      "psiWarn": 5,
+      "psiCrit": 15,
+      "notify": true,
+      "autoOpen": true,
+      "cooldownMinutes": 10,
+      "scratchAgeHours": 12,
+      "processCount": 8
+    },
+    "schema": [
+      {
+        "key": "zramWarnPercent",
+        "type": "integer",
+        "label": "Warn when zram is this full (%)",
+        "min": 10,
+        "max": 100,
+        "step": 5,
+        "defaultValue": 75
+      },
+      {
+        "key": "zramCritPercent",
+        "type": "integer",
+        "label": "Critical when zram is this full (%)",
+        "min": 10,
+        "max": 100,
+        "step": 5,
+        "defaultValue": 90
+      },
+      {
+        "key": "swapWarnMiB",
+        "type": "integer",
+        "label": "Warn when disk swap holds more than (MiB)",
+        "min": 1,
+        "max": 16384,
+        "step": 50,
+        "defaultValue": 100
+      },
+      {
+        "key": "swapCritMiB",
+        "type": "integer",
+        "label": "Critical when disk swap holds more than (MiB)",
+        "min": 1,
+        "max": 16384,
+        "step": 64,
+        "defaultValue": 512
+      },
+      {
+        "key": "tmpWarnMiB",
+        "type": "integer",
+        "label": "Warn when /tmp holds more than (MiB)",
+        "min": 64,
+        "max": 65536,
+        "step": 256,
+        "defaultValue": 1536
+      },
+      {
+        "key": "psiWarn",
+        "type": "number",
+        "label": "Warn at memory pressure (PSI some avg10, %)",
+        "min": 0,
+        "max": 100,
+        "step": 1,
+        "defaultValue": 5,
+        "description": "0 turns the pressure warning off."
+      },
+      {
+        "key": "psiCrit",
+        "type": "number",
+        "label": "Critical at memory pressure (PSI some avg10, %)",
+        "min": 0,
+        "max": 100,
+        "step": 1,
+        "defaultValue": 15,
+        "description": "0 turns the pressure check off."
+      },
+      {
+        "key": "notify",
+        "type": "boolean",
+        "label": "Send a notification when the level rises",
+        "defaultValue": true
+      },
+      {
+        "key": "autoOpen",
+        "type": "boolean",
+        "label": "Open the panel by itself at the critical level",
+        "defaultValue": true
+      },
+      {
+        "key": "cooldownMinutes",
+        "type": "integer",
+        "label": "Minutes between repeated alerts",
+        "min": 1,
+        "max": 240,
+        "step": 5,
+        "defaultValue": 10
+      },
+      {
+        "key": "pollSeconds",
+        "type": "integer",
+        "label": "Seconds between samples",
+        "min": 2,
+        "max": 30,
+        "step": 1,
+        "defaultValue": 4
+      },
+      {
+        "key": "scratchAgeHours",
+        "type": "integer",
+        "label": "Scratchpads are safe to delete after (hours)",
+        "min": 1,
+        "max": 720,
+        "step": 1,
+        "defaultValue": 12
+      },
+      {
+        "key": "processCount",
+        "type": "integer",
+        "label": "Apps listed in the panel",
+        "min": 3,
+        "max": 12,
+        "step": 1,
+        "defaultValue": 8
+      }
+    ]
+  }
+}

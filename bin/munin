@@ -1,0 +1,937 @@
+#!/usr/bin/python3 -I
+"""Helper for munin, the Omarchy shell plugin that warns before memory
+pressure turns into disk swap.
+
+Every command prints one JSON object on stdout. Nothing here goes through a
+shell: arguments are validated and handed to subprocesses as argv lists.
+
+  munin metrics
+      Memory, zram, disk swap, PSI and /tmp usage.
+  munin details [--top N] [--scratch-age-hours H]
+      metrics, herdr workspaces, parked workspaces, the biggest apps and
+      /tmp cleanup data.
+  munin signal TERM|KILL PID:STARTTIME...
+      Signal processes through pidfds, skipping protected and recycled ones.
+  munin park WORKSPACE_ID
+      Park a herdr workspace (with hproj when it is installed).
+  munin parked
+      List parked workspaces.
+  munin restore SOURCE:KEY
+      Reopen a parked workspace.
+  munin forget SOURCE:KEY
+      Delete a parked workspace without reopening it.
+  munin clean-scratch [--scratch-age-hours H]
+      Delete Claude Code scratchpad folders under /tmp/claude-$UID/s that
+      nothing holds open and that have not changed for H hours.
+"""
+
+import json
+import os
+import re
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+import time
+
+UID = os.getuid()
+HOME = os.path.expanduser("~")
+SCRATCH_PARENT = f"/tmp/claude-{UID}"
+SCRATCH_ROOT = SCRATCH_PARENT + "/s"
+STATE_DIR = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.join(HOME, ".local/state"), "munin")
+PARKED_DIR = os.path.join(STATE_DIR, "parked")
+HPROJ_PARKED_DIR = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.join(HOME, ".local/state"), "hproj/parked")
+
+
+def find_tool(name):
+    return shutil.which(name) or ""
+
+
+HERDR = find_tool("herdr")
+HPROJ = find_tool("hproj")
+
+MAX_NAME = 64
+MAX_LABEL = 80
+MAX_PATH = 512
+MAX_JSON = 4 * 1024 * 1024
+WORKSPACE_ID = re.compile(r"^w[A-Za-z0-9]{1,16}\Z")
+PANE_ID = re.compile(r"^w[A-Za-z0-9]{1,16}:p[0-9]{1,6}\Z")
+PID_TOKEN = re.compile(r"^([1-9][0-9]{0,9}):([0-9]{1,20})\Z")
+UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z")
+PARKED_KEY = re.compile(r"^(munin|hproj):([A-Za-z0-9._-]{1,128})\Z")
+SCOPE = re.compile(r"^app-(?:[A-Za-z]+-)?(.+?)(?:-[0-9a-f]{6,})?(?:@[^.]*)?\.(?:scope|service)\Z")
+
+# Processes the desktop cannot lose, compared against /proc/<pid>/comm (which
+# the kernel truncates to 15 characters). This list only ever protects: a
+# process that names itself "Hyprland" becomes unkillable from munin, and
+# nothing more.
+PROTECTED_NAMES = {
+    "Hyprland", "hyprland", "Xwayland", "quickshell", "qs", "omarchy-shell",
+    "herdr", "systemd", "(sd-pam)", "dbus-daemon", "dbus-broker",
+    "dbus-broker-lau", "pipewire", "pipewire-pulse", "wireplumber", "uwsm",
+    "hypridle", "hyprlock", "hyprsunset", "hyprpolkitagent", "gnome-keyring-d",
+    "ssh-agent", "gpg-agent", "sshd", "at-spi-bus-laun", "at-spi2-registr",
+    "fcitx5", "swayosd-server", "elephant", "walker", "mako", "sddm", "login",
+    "tmux: server", "zellij", "screen", "SCREEN", "gamescope", "munin",
+}
+PROTECTED_PREFIXES = ("systemd-", "uwsm", "xdg-desktop-por", "xdg-document",
+                      "xdg-permission", "dbus-", "polkit", "kwalletd")
+
+# Parents that hold many unrelated programs. A process tree is grouped under
+# the child of the nearest one of these, so "Quit" on a group never reaches
+# past the program the user is looking at.
+CONTAINERS = {
+    "Hyprland", "systemd", "herdr", "uwsm", "tmux: server", "zellij",
+    "ghostty", "alacritty", "kitty", "foot", "wezterm-gui", "konsole",
+    "gnome-terminal-", "xdg-terminal-ex",
+}
+
+
+class Budget:
+    """A wall-clock budget shared by the slow scans of one command."""
+
+    def __init__(self, seconds):
+        self.deadline = time.monotonic() + seconds
+        self.exhausted = False
+
+    def left(self):
+        if time.monotonic() >= self.deadline:
+            self.exhausted = True
+        return not self.exhausted
+
+
+def clean_text(value, limit):
+    """Drop control and format characters (newlines, bidi overrides) and cap
+    the length of anything that will be shown."""
+    text = "".join(ch for ch in str(value if value is not None else "")
+                   if ch.isprintable() and not 0x200b <= ord(ch) <= 0x206f)
+    return text[:limit]
+
+
+def bounded_int(value, low, high, default=0):
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return default
+    return min(high, max(low, number))
+
+
+def read(path, limit=1024 * 1024):
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as handle:
+            return handle.read(limit)
+    except OSError:
+        return ""
+
+
+# ---------------------------------------------------------------- metrics
+
+def meminfo():
+    values = {}
+    for line in read("/proc/meminfo").splitlines():
+        parts = line.split()
+        if len(parts) >= 2 and parts[1].isdigit():
+            values[parts[0].rstrip(":")] = int(parts[1]) * 1024
+    return {"total": values.get("MemTotal", 0),
+            "available": values.get("MemAvailable", 0),
+            "shmem": values.get("Shmem", 0)}
+
+
+def swaps():
+    result = {"zram": None, "disk": []}
+    for line in read("/proc/swaps").splitlines()[1:]:
+        parts = line.split()
+        if len(parts) < 5 or not parts[2].isdigit() or not parts[3].isdigit():
+            continue
+        entry = {"name": parts[0], "size": int(parts[2]) * 1024,
+                 "used": int(parts[3]) * 1024}
+        if parts[0].startswith("/dev/zram"):
+            if result["zram"] is None:
+                result["zram"] = entry
+        else:
+            result["disk"].append(entry)
+    return result
+
+
+def zram_stat(device):
+    name = os.path.basename(device or "zram0")
+    if not re.match(r"^zram[0-9]+\Z", name):
+        return {"orig": 0, "compressed": 0, "memUsed": 0}
+    fields = read(f"/sys/block/{name}/mm_stat").split()
+    numbers = [int(f) for f in fields[:3] if f.isdigit()]
+    numbers += [0] * (3 - len(numbers))
+    return {"orig": numbers[0], "compressed": numbers[1], "memUsed": numbers[2]}
+
+
+def psi():
+    result = {"someAvg10": 0.0, "fullAvg10": 0.0}
+    for line in read("/proc/pressure/memory").splitlines():
+        kind, _, rest = line.partition(" ")
+        match = re.search(r"avg10=([0-9.]+)", rest)
+        if match and kind in ("some", "full"):
+            result[kind + "Avg10"] = float(match.group(1))
+    return result
+
+
+def tmp_usage():
+    try:
+        stats = os.statvfs("/tmp")
+    except OSError:
+        return {"size": 0, "used": 0}
+    size = stats.f_blocks * stats.f_frsize
+    return {"size": size, "used": size - stats.f_bfree * stats.f_frsize}
+
+
+def metrics():
+    swap = swaps()
+    zram = None
+    if swap["zram"]:
+        zram = {"name": swap["zram"]["name"], "size": swap["zram"]["size"],
+                "used": swap["zram"]["used"]}
+        zram.update(zram_stat(swap["zram"]["name"]))
+    return {
+        "time": int(time.time()),
+        "memory": meminfo(),
+        "zram": zram,
+        "disk": {"size": sum(d["size"] for d in swap["disk"]),
+                 "used": sum(d["used"] for d in swap["disk"]),
+                 "devices": [clean_text(d["name"], 128) for d in swap["disk"]]},
+        "psi": psi(),
+        "tmp": tmp_usage(),
+    }
+
+
+# ---------------------------------------------------------------- processes
+
+def own_pids():
+    try:
+        entries = os.listdir("/proc")
+    except OSError:
+        return
+    for entry in entries:
+        if entry.isdigit():
+            try:
+                if os.stat(f"/proc/{entry}").st_uid == UID:
+                    yield int(entry)
+            except OSError:
+                continue
+
+
+def process_status(pid):
+    status = {}
+    for line in read(f"/proc/{pid}/status", 16384).splitlines():
+        key, _, value = line.partition(":")
+        status[key] = value.strip()
+    return status
+
+
+def start_time(pid):
+    # The name in /proc/<pid>/stat may hold spaces and parentheses; the fields
+    # follow the last ')'. starttime is field 22, the 20th after the name.
+    tail = read(f"/proc/{pid}/stat", 4096).rpartition(")")[2].split()
+    return int(tail[19]) if len(tail) > 19 and tail[19].isdigit() else 0
+
+
+def kib(value):
+    try:
+        return int(value.split()[0]) * 1024
+    except (ValueError, IndexError, AttributeError):
+        return 0
+
+
+def comm_of(pid):
+    return read(f"/proc/{pid}/comm", 64).rstrip("\n")
+
+
+def ancestors():
+    """This helper and every process above it: the shell that runs it."""
+    chain = set()
+    pid = os.getpid()
+    while pid > 1 and pid not in chain:
+        chain.add(pid)
+        pid = bounded_int(process_status(pid).get("PPid"), 0, 1 << 30)
+    return chain
+
+
+def is_protected(name, pid, protected_pids):
+    return (pid in protected_pids or name in PROTECTED_NAMES
+            or name.startswith(PROTECTED_PREFIXES))
+
+
+def herdr_workspace_of(pid):
+    try:
+        with open(f"/proc/{pid}/environ", "rb") as handle:
+            env = handle.read(256 * 1024)
+    except OSError:
+        return None
+    for item in env.split(b"\0"):
+        if item.startswith(b"HERDR_WORKSPACE_ID="):
+            value = item.split(b"=", 1)[1].decode("ascii", "replace")
+            return value if WORKSPACE_ID.match(value) else None
+    return None
+
+
+def cgroup_leaf(pid):
+    for line in read(f"/proc/{pid}/cgroup", 4096).splitlines():
+        if line.startswith("0::"):
+            return line[3:].rsplit("/", 1)[-1]
+    return ""
+
+
+def scope_app(leaf):
+    """The app name of a systemd app scope ("app-Hyprland-firefox-1a2b.scope"),
+    or "" when the process is not in one."""
+    match = SCOPE.match(leaf or "")
+    if not match:
+        return ""
+    return match.group(1).encode().decode("unicode_escape", "replace")
+
+
+def scan_processes():
+    protected_pids = ancestors()
+    table = {}
+    for pid in own_pids():
+        status = process_status(pid)
+        name = clean_text(comm_of(pid), MAX_NAME)
+        if not name:
+            continue
+        table[pid] = {
+            "pid": pid,
+            "ppid": bounded_int(status.get("PPid"), 0, 1 << 30),
+            "start": start_time(pid),
+            "name": name,
+            "rss": kib(status.get("VmRSS")),
+            "swap": kib(status.get("VmSwap")),
+            "protected": is_protected(name, pid, protected_pids),
+            "workspace": herdr_workspace_of(pid),
+            "scope": scope_app(cgroup_leaf(pid)),
+        }
+    return table
+
+
+def group_key(proc, table):
+    """Which app a process belongs to: the tree under its nearest container
+    or protected parent. A protected process is a group of its own, so its
+    children never end up listed (and quit) under its name. The systemd app
+    scope, when there is one, only labels the group: a terminal's scope holds
+    every tab, which is far too much to quit at once."""
+    node = proc
+    seen = set()
+    while not node["protected"]:
+        parent = table.get(node["ppid"])
+        if (parent is None or parent["protected"] or parent["name"] in CONTAINERS
+                or node["pid"] in seen):
+            break
+        seen.add(node["pid"])
+        node = parent
+    return f"tree:{node['pid']}:{node['start']}", node["scope"]
+
+
+SHELLS = {"zsh", "bash", "fish", "sh", "dash", "nu", "xonsh", "elvish"}
+
+
+def group_name(key, members):
+    """Name a group after the program the user started: the tree's root, or,
+    when the root is just a shell (a terminal tab or herdr pane), the biggest
+    program the shell runs. members is sorted biggest first."""
+    root_pid = int(key.split(":")[1])
+    root = next((p for p in members if p["pid"] == root_pid), None)
+    if root and root["name"] not in SHELLS:
+        return root["name"]
+    children = [p for p in members if p["ppid"] == root_pid and p["name"] not in SHELLS]
+    if children:
+        return children[0]["name"]
+    return members[0]["name"]
+
+
+def app_groups(table, top):
+    groups = {}
+    for proc in table.values():
+        if proc["rss"] == 0 and proc["swap"] == 0:
+            continue
+        key, scope = group_key(proc, table)
+        group = groups.setdefault(key, {
+            "key": key, "scope": clean_text(scope, MAX_NAME), "rss": 0,
+            "swap": 0, "count": 0, "targets": [], "workspace": None,
+            "members": [],
+        })
+        group["rss"] += proc["rss"]
+        group["swap"] += proc["swap"]
+        group["count"] += 1
+        group["workspace"] = group["workspace"] or proc["workspace"]
+        group["members"].append(proc)
+        if not proc["protected"]:
+            group["targets"].append(f"{proc['pid']}:{proc['start']}")
+
+    ranked = sorted(groups.values(), key=lambda g: g["rss"] + g["swap"], reverse=True)[:top]
+    for group in ranked:
+        members = sorted(group["members"], key=lambda p: p["rss"] + p["swap"], reverse=True)
+        group["name"] = group_name(group["key"], members)
+        group["total"] = group["rss"] + group["swap"]
+        group["protected"] = not group["targets"]
+        group["herdr"] = bool(group["workspace"])
+        group["targets"] = group["targets"][:64]
+        group["members"] = [{"name": p["name"], "pid": p["pid"],
+                             "total": p["rss"] + p["swap"],
+                             "protected": p["protected"]} for p in members[:12]]
+    return ranked
+
+
+def signal_target(token, sig, protected_pids):
+    match = PID_TOKEN.match(token)
+    if not match:
+        return "invalid"
+    pid, start = int(match.group(1)), int(match.group(2))
+    try:
+        fd = os.pidfd_open(pid)
+    except OSError:
+        return "gone"
+    try:
+        # Checked after the pidfd is open: the fd pins the process, so a PID
+        # recycled before this point shows a different start time, and one
+        # recycled after it is no longer the process the fd signals.
+        try:
+            owner = os.stat(f"/proc/{pid}").st_uid
+        except OSError:
+            return "gone"
+        if owner != UID:
+            return "not-owned"
+        if start_time(pid) != start:
+            return "recycled"
+        if is_protected(comm_of(pid), pid, protected_pids):
+            return "protected"
+        try:
+            signal.pidfd_send_signal(fd, sig)
+        except ProcessLookupError:
+            return "gone"
+        except OSError as error:
+            return clean_text(error.strerror, 40) or "error"
+        return None
+    finally:
+        os.close(fd)
+
+
+def cmd_signal(args):
+    if not args or args[0] not in ("TERM", "KILL"):
+        return {"ok": False, "error": "usage: signal TERM|KILL PID:START..."}
+    sig = signal.SIGTERM if args[0] == "TERM" else signal.SIGKILL
+    protected_pids = ancestors()
+    sent, skipped = [], []
+    for token in args[1:65]:
+        reason = signal_target(token, sig, protected_pids)
+        if reason is None:
+            sent.append(int(token.split(":")[0]))
+        else:
+            skipped.append({"target": clean_text(token, 32), "reason": reason})
+    return {"ok": bool(sent), "signal": args[0], "sent": sent, "skipped": skipped}
+
+
+# ---------------------------------------------------------------- herdr
+
+def herdr_run(*args, timeout=5):
+    """Run herdr with argv only. Returns parsed JSON, or None."""
+    if not HERDR:
+        return None
+    try:
+        out = subprocess.run([HERDR, *args], capture_output=True, text=True,
+                             timeout=timeout, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if out.returncode != 0 or len(out.stdout) > MAX_JSON:
+        return None
+    try:
+        data = json.loads(out.stdout or "{}")
+    except json.JSONDecodeError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def result_list(data, key):
+    result = data.get("result") if isinstance(data, dict) else None
+    items = result.get(key) if isinstance(result, dict) else None
+    return [i for i in items if isinstance(i, dict)][:256] if isinstance(items, list) else []
+
+
+def herdr_workspaces(table):
+    if not HERDR:
+        return {"installed": False, "available": False, "workspaces": []}
+    listing = herdr_run("workspace", "list")
+    if listing is None:
+        return {"installed": True, "available": False, "workspaces": []}
+
+    agents_by_ws = {}
+    for agent in result_list(herdr_run("agent", "list"), "agents"):
+        ws = agent.get("workspace_id")
+        if isinstance(ws, str) and WORKSPACE_ID.match(ws):
+            agents_by_ws.setdefault(ws, set()).add(clean_text(agent.get("agent"), 24))
+
+    memory = {}
+    for proc in table.values():
+        if proc["workspace"]:
+            slot = memory.setdefault(proc["workspace"], [0, 0, 0])
+            slot[0] += proc["rss"]
+            slot[1] += proc["swap"]
+            slot[2] += 1
+
+    workspaces = []
+    for ws in result_list(listing, "workspaces"):
+        ws_id = ws.get("workspace_id")
+        if not isinstance(ws_id, str) or not WORKSPACE_ID.match(ws_id):
+            continue
+        rss, swap, count = memory.get(ws_id, [0, 0, 0])
+        workspaces.append({
+            "id": ws_id,
+            "label": clean_text(ws.get("label"), MAX_LABEL),
+            "focused": ws.get("focused") is True,
+            "agents": sorted(a for a in agents_by_ws.get(ws_id, ()) if a),
+            "panes": bounded_int(ws.get("pane_count"), 0, 999),
+            "rss": rss, "swap": swap, "total": rss + swap, "processes": count,
+        })
+    workspaces.sort(key=lambda w: w["total"], reverse=True)
+    return {"installed": True, "available": True, "workspaces": workspaces}
+
+
+def ensure_private_dir(path):
+    """Create path (0700) and refuse one that is a link, not ours, or open to
+    others."""
+    os.makedirs(path, mode=0o700, exist_ok=True)
+    info = os.lstat(path)
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode) or info.st_uid != UID \
+            or info.st_mode & 0o077:
+        raise PermissionError(f"unsafe directory {path}")
+
+
+def slug(text):
+    value = re.sub(r"[^A-Za-z0-9._-]+", "_", text or "workspace").strip("._-")
+    return (value or "workspace")[:64]
+
+
+def valid_cwd(path):
+    return (isinstance(path, str) and path.startswith("/") and len(path) <= MAX_PATH
+            and clean_text(path, MAX_PATH) == path and os.path.isdir(path))
+
+
+def resume_command(agent, session):
+    """The command that brings an agent back. Only Claude sessions with a real
+    UUID are resumed; anything else reopens as a plain shell."""
+    if agent == "claude" and isinstance(session, str) and UUID.match(session):
+        return f"claude --resume {session}"
+    return None
+
+
+def builtin_park(ws_id):
+    workspace = herdr_run("workspace", "get", ws_id)
+    tabs = result_list(herdr_run("tab", "list", "--workspace", ws_id), "tabs")
+    panes = result_list(herdr_run("pane", "list", "--workspace", ws_id), "panes")
+    if workspace is None or not panes:
+        return {"ok": False, "error": "workspace not found"}
+    info = (workspace.get("result") or {}).get("workspace") or {}
+    label = clean_text(info.get("label"), MAX_LABEL) or ws_id
+
+    record = {"version": 1, "name": label, "parked_at": int(time.time()), "tabs": []}
+    for tab in tabs:
+        entry = {"label": clean_text(tab.get("label"), MAX_LABEL), "panes": []}
+        for pane in panes:
+            if pane.get("tab_id") != tab.get("tab_id"):
+                continue
+            session = pane.get("agent_session") if isinstance(pane.get("agent_session"), dict) else {}
+            entry["panes"].append({
+                "cwd": pane.get("cwd") if isinstance(pane.get("cwd"), str) else HOME,
+                "agent": clean_text(pane.get("agent"), 24),
+                "session": clean_text(session.get("value"), 64),
+            })
+        if entry["panes"]:
+            record["tabs"].append(entry)
+    if not record["tabs"]:
+        return {"ok": False, "error": "nothing to park"}
+
+    ensure_private_dir(PARKED_DIR)
+    key = f"{slug(label)}-{int(time.time())}"
+    path = os.path.join(PARKED_DIR, key + ".json")
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w") as handle:
+        json.dump(record, handle)
+    # Only close the workspace once its layout is safely on disk.
+    if herdr_run("workspace", "close", ws_id) is None:
+        return {"ok": False, "error": "saved, but herdr did not close it", "key": "munin:" + key}
+    return {"ok": True, "workspace": ws_id, "key": "munin:" + key, "via": "munin"}
+
+
+def cmd_park(args):
+    if len(args) != 1 or not WORKSPACE_ID.match(args[0]):
+        return {"ok": False, "error": "invalid workspace id"}
+    if HPROJ:
+        try:
+            out = subprocess.run([HPROJ, "park", args[0]], capture_output=True,
+                                 text=True, timeout=30, check=False)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            return {"ok": False, "error": clean_text(error, 120)}
+        return {"ok": out.returncode == 0, "workspace": args[0], "via": "hproj",
+                "message": clean_text((out.stdout or out.stderr).strip(), 160)}
+    if not HERDR:
+        return {"ok": False, "error": "herdr is not installed"}
+    try:
+        return builtin_park(args[0])
+    except OSError as error:
+        return {"ok": False, "error": clean_text(error, 120)}
+
+
+def load_parked(path):
+    try:
+        if os.lstat(path).st_size > MAX_JSON:
+            return None
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(fd) as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) and isinstance(data.get("tabs"), list) else None
+
+
+def parked_entries():
+    entries = []
+    for source, directory in (("munin", PARKED_DIR), ("hproj", HPROJ_PARKED_DIR)):
+        if source == "hproj" and not HPROJ:
+            continue
+        try:
+            names = sorted(os.listdir(directory))
+        except OSError:
+            continue
+        for name in names[:200]:
+            if not name.endswith(".json") or not PARKED_KEY.match(f"{source}:{name[:-5]}"):
+                continue
+            data = load_parked(os.path.join(directory, name))
+            if data is None:
+                continue
+            panes = sum(len(t.get("panes") or []) for t in data["tabs"] if isinstance(t, dict))
+            parked_at = data.get("parked_at")
+            entries.append({
+                "key": f"{source}:{name[:-5]}",
+                "source": source,
+                "name": clean_text(data.get("name"), MAX_LABEL) or name[:-5],
+                "panes": bounded_int(panes, 0, 999),
+                "parkedAt": parked_at if isinstance(parked_at, (int, str)) else None,
+            })
+    return entries
+
+
+def parked_path(key):
+    match = PARKED_KEY.match(key or "")
+    if not match:
+        return None, None
+    source, name = match.groups()
+    directory = PARKED_DIR if source == "munin" else HPROJ_PARKED_DIR
+    return source, os.path.join(directory, name + ".json")
+
+
+def builtin_restore(data):
+    first = True
+    workspace_id = None
+    for tab in data["tabs"][:32]:
+        if not isinstance(tab, dict):
+            continue
+        panes = [p for p in (tab.get("panes") or []) if isinstance(p, dict)][:16]
+        if not panes:
+            continue
+        cwd = panes[0].get("cwd") if valid_cwd(panes[0].get("cwd")) else HOME
+        label = clean_text(tab.get("label"), MAX_LABEL) or "1"
+        if first:
+            out = herdr_run("workspace", "create", "--cwd", cwd, "--label",
+                            clean_text(data.get("name"), MAX_LABEL) or "parked", "--focus")
+            workspace_id = ((out or {}).get("result") or {}).get("workspace", {}).get("workspace_id")
+            if not isinstance(workspace_id, str) or not WORKSPACE_ID.match(workspace_id):
+                return False
+            first = False
+        else:
+            out = herdr_run("tab", "create", "--workspace", workspace_id, "--cwd", cwd,
+                            "--label", label, "--no-focus")
+        pane_id = ((out or {}).get("result") or {}).get("root_pane", {}).get("pane_id")
+        for index, pane in enumerate(panes):
+            if not isinstance(pane_id, str) or not PANE_ID.match(pane_id):
+                break
+            if index > 0:
+                cwd = pane.get("cwd") if valid_cwd(pane.get("cwd")) else HOME
+                out = herdr_run("pane", "split", pane_id, "--direction", "right",
+                                "--cwd", cwd, "--no-focus")
+                pane_id = ((out or {}).get("result") or {}).get("pane", {}).get("pane_id")
+                if not isinstance(pane_id, str) or not PANE_ID.match(pane_id):
+                    break
+            command = resume_command(pane.get("agent"), pane.get("session"))
+            if command:
+                herdr_run("pane", "run", pane_id, command)
+    return workspace_id is not None
+
+
+def cmd_parked(_args):
+    return {"ok": True, "parked": parked_entries()}
+
+
+def cmd_restore(args):
+    source, path = parked_path(args[0] if len(args) == 1 else "")
+    if not path:
+        return {"ok": False, "error": "invalid key"}
+    data = load_parked(path)
+    if data is None:
+        return {"ok": False, "error": "not found"}
+    if source == "hproj":
+        target = data.get("path")
+        if not valid_cwd(target) or not HPROJ:
+            return {"ok": False, "error": "cannot restore"}
+        try:
+            out = subprocess.run([HPROJ, "open", target], capture_output=True,
+                                 text=True, timeout=60, check=False)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            return {"ok": False, "error": clean_text(error, 120)}
+        return {"ok": out.returncode == 0, "via": "hproj"}
+    if not HERDR:
+        return {"ok": False, "error": "herdr is not installed"}
+    if not builtin_restore(data):
+        return {"ok": False, "error": "herdr refused"}
+    os.unlink(path)
+    return {"ok": True, "via": "munin"}
+
+
+def cmd_forget(args):
+    source, path = parked_path(args[0] if len(args) == 1 else "")
+    if not path:
+        return {"ok": False, "error": "invalid key"}
+    if source == "hproj":
+        data = load_parked(path)
+        target = data.get("path") if data else None
+        if not HPROJ or not isinstance(target, str) or not target.startswith("/"):
+            return {"ok": False, "error": "cannot forget"}
+        out = subprocess.run([HPROJ, "forget", target], capture_output=True,
+                             text=True, timeout=10, check=False)
+        return {"ok": out.returncode == 0}
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return {"ok": False, "error": "not found"}
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != UID:
+        return {"ok": False, "error": "refused"}
+    os.unlink(path)
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------- /tmp
+
+def open_paths(budget):
+    """Every path under /tmp an own process holds open or works in."""
+    paths = set()
+    for pid in own_pids():
+        if not budget.left():
+            break
+        base = f"/proc/{pid}"
+        try:
+            paths.add(os.readlink(base + "/cwd"))
+        except OSError:
+            pass
+        try:
+            fds = os.listdir(base + "/fd")
+        except OSError:
+            continue
+        for fd in fds:
+            try:
+                target = os.readlink(f"{base}/fd/{fd}")
+            except OSError:
+                continue
+            if target.startswith("/tmp/"):
+                paths.add(target)
+    return {p for p in paths if p.startswith("/tmp/")}
+
+
+def tree_size(path, budget, limit=20000):
+    """Size and newest mtime of a tree, never following links. The third value
+    is True when the walk stopped early."""
+    total, newest, seen = 0, 0.0, 0
+    for root, dirs, files in os.walk(path, followlinks=False):
+        if not budget.left():
+            return total, newest, True
+        try:
+            newest = max(newest, os.lstat(root).st_mtime)
+        except OSError:
+            pass
+        for name in files + dirs:
+            seen += 1
+            if seen > limit:
+                return total, newest, True
+            try:
+                info = os.lstat(os.path.join(root, name))
+            except OSError:
+                continue
+            if not stat.S_ISDIR(info.st_mode):
+                total += info.st_blocks * 512
+            newest = max(newest, info.st_mtime)
+    return total, newest, False
+
+
+def in_use(path, held):
+    prefix = path.rstrip("/") + "/"
+    return any(p == path or p.startswith(prefix) for p in held)
+
+
+def private_dir(path):
+    """A real directory of ours that no one else can write to."""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return False
+    return (stat.S_ISDIR(info.st_mode) and not stat.S_ISLNK(info.st_mode)
+            and info.st_uid == UID and not info.st_mode & 0o022)
+
+
+def scratch_root_safe():
+    return private_dir(SCRATCH_PARENT) and private_dir(SCRATCH_ROOT)
+
+
+def scratch_dirs(min_age_hours, held, budget):
+    now = time.time()
+    dirs = []
+    try:
+        entries = os.listdir(SCRATCH_ROOT)
+    except OSError:
+        return dirs
+    for name in entries[:500]:
+        path = os.path.join(SCRATCH_ROOT, name)
+        if not private_dir(path):
+            continue
+        size, newest, truncated = tree_size(path, budget)
+        age_hours = max(0.0, (now - newest) / 3600) if newest else 0.0
+        busy = in_use(path, held)
+        dirs.append({
+            "name": clean_text(name, MAX_NAME),
+            "size": size,
+            "ageHours": round(age_hours, 1),
+            "inUse": busy,
+            "safe": not busy and not truncated and newest > 0 and age_hours >= min_age_hours
+                    and clean_text(name, MAX_NAME) == name,
+        })
+    dirs.sort(key=lambda d: d["size"], reverse=True)
+    return dirs
+
+
+def big_tmp_entries(held, budget, minimum=50 * 1024 * 1024, top=6):
+    entries = []
+    try:
+        names = os.listdir("/tmp")
+    except OSError:
+        return entries
+    for name in names[:2000]:
+        if not budget.left():
+            break
+        path = os.path.join("/tmp", name)
+        try:
+            info = os.lstat(path)
+        except OSError:
+            continue
+        if info.st_uid != UID or stat.S_ISLNK(info.st_mode):
+            continue
+        size = tree_size(path, budget)[0] if stat.S_ISDIR(info.st_mode) else info.st_blocks * 512
+        if size >= minimum:
+            entries.append({"path": clean_text(path, 160), "size": size,
+                            "inUse": in_use(path, held)})
+    entries.sort(key=lambda e: e["size"], reverse=True)
+    return entries[:top]
+
+
+def tmp_details(min_age_hours, budget):
+    held = open_paths(budget)
+    exists = os.path.isdir(SCRATCH_ROOT)
+    safe_root = exists and scratch_root_safe()
+    dirs = scratch_dirs(min_age_hours, held, budget) if safe_root else []
+    safe = [d for d in dirs if d["safe"]]
+    return {
+        "scratchExists": exists,
+        "scratchRootSafe": safe_root,
+        "scratchRoot": SCRATCH_ROOT,
+        "scratchSize": sum(d["size"] for d in dirs),
+        "scratchCount": len(dirs),
+        "safeCount": len(safe),
+        "safeSize": sum(d["size"] for d in safe),
+        "scratch": dirs[:8],
+        "big": big_tmp_entries(held, budget),
+    }
+
+
+def cmd_clean_scratch(args):
+    age = option(args, "--scratch-age-hours", 12, 1, 24 * 30)
+    if not shutil.rmtree.avoids_symlink_attacks:
+        return {"ok": False, "error": "unsafe rmtree on this platform"}
+    if not scratch_root_safe():
+        return {"ok": False, "error": "scratch folder is not private"}
+    budget = Budget(10)
+    held = open_paths(budget)
+    if budget.exhausted:
+        return {"ok": False, "error": "could not check open files in time"}
+    removed, freed, failed = 0, 0, 0
+    for entry in scratch_dirs(age, held, budget):
+        if not entry["safe"]:
+            continue
+        path = os.path.join(SCRATCH_ROOT, entry["name"])
+        # Checked again right before deleting: still private, still ours.
+        if not scratch_root_safe() or not private_dir(path):
+            failed += 1
+            continue
+        try:
+            shutil.rmtree(path)
+            removed += 1
+            freed += entry["size"]
+        except OSError:
+            failed += 1
+    return {"ok": failed == 0, "removed": removed, "freed": freed, "failed": failed}
+
+
+# ---------------------------------------------------------------- commands
+
+def option(args, name, default, low, high):
+    if name in args:
+        index = args.index(name)
+        try:
+            return min(high, max(low, float(args[index + 1])))
+        except (IndexError, ValueError):
+            return default
+    return default
+
+
+def cmd_details(args):
+    top = int(option(args, "--top", 8, 1, 20))
+    age = option(args, "--scratch-age-hours", 12, 1, 24 * 30)
+    budget = Budget(1.5)
+    table = scan_processes()
+    result = {
+        "metrics": metrics(),
+        "herdr": herdr_workspaces(table),
+        "parked": parked_entries(),
+        "apps": app_groups(table, top),
+        "tmp": tmp_details(age, budget),
+    }
+    result["partial"] = budget.exhausted
+    return result
+
+
+COMMANDS = {
+    "metrics": lambda args: metrics(),
+    "details": cmd_details,
+    "signal": cmd_signal,
+    "park": cmd_park,
+    "parked": cmd_parked,
+    "restore": cmd_restore,
+    "forget": cmd_forget,
+    "clean-scratch": cmd_clean_scratch,
+}
+
+
+def main(argv):
+    command = argv[1] if len(argv) > 1 else "metrics"
+    handler = COMMANDS.get(command)
+    if handler is None:
+        print(__doc__, file=sys.stderr)
+        return 2
+    json.dump(handler(argv[2:]), sys.stdout, separators=(",", ":"))
+    sys.stdout.write("\n")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
