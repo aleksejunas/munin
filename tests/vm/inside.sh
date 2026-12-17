@@ -62,8 +62,13 @@ omarchy-shell munin resetAlerts >/dev/null
 # A clean screen for the preview: no welcome notifications, pointer aside.
 omarchy-shell notifications dismissAll >/dev/null 2>&1 || true
 hyprctl dispatch movecursor 5 795 >/dev/null 2>&1 || true
-python3 -I - "$out/pressure.csv" <<'PY' &
+hyprctl dispatch movecursortocorner 0 >/dev/null 2>&1 || true
+# The hog runs as a unit of its own, under the user manager rather than
+# under this script, so munin lists it as its own app, named memory-hog.
+cat >~/memory-hog.py <<'PY'
 import json, os, subprocess, sys, time
+with open("/proc/self/comm", "w") as comm:
+    comm.write("memory-hog")
 log = open(sys.argv[1], "w")
 log.write("seconds,allocated_mib,available_mib,zram_used_mib,disk_swap_mib,psi_some10,level\n")
 page = 4096
@@ -105,8 +110,8 @@ while time.monotonic() - start < 300:
         held.append(chunk())
     time.sleep(0.5)
 PY
-hog=$!
-wait $hog
+systemd-run --user --quiet --collect --wait --unit munin-memory-hog -E PATH="$PATH" \
+  python3 -I ~/memory-hog.py "$out/pressure.csv" >/dev/null 2>&1
 sleep 3
 grim "$out/pressure-critical.png"
 hyprctl layers -j >"$out/layers.json"
