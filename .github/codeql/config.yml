@@ -1,0 +1,6 @@
+# The tests build hostile conditions on purpose (0777 folders, symlink
+# swaps, foreign owners) to check that munin refuses them; scanning them
+# reports those as findings. What runs on users' machines is scanned in
+# full: bin/munin, the QML's Model.js and the workflows.
+paths-ignore:
+  - tests
