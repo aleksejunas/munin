@@ -311,3 +311,11 @@ function pollMs(m, level, c) {
       && 100 * m.memory.available / m.memory.total < c.availWarnPercent + 10) return 1000
   return slow
 }
+
+// The reasons to show for a level. While a level is held up by the calm
+// period, the measurement alone would say "nothing wrong" under a red title
+// and a 0 % bar; the reasons that raised the level stay until it falls.
+function shownReasons(previous, measured, shownLevel) {
+  if (shownLevel > measured.level && previous && previous.length) return previous
+  return measured.reasons
+}

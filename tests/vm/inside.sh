@@ -59,6 +59,9 @@ check bash -c "[[ \$(omarchy-shell munin status | jq -r .level) == ok ]]"
 # about as well as ordinary program memory. Grow until munin is critical
 # for a while or the machine is nearly out, never further.
 omarchy-shell munin resetAlerts >/dev/null
+# A clean screen for the preview: no welcome notifications, pointer aside.
+omarchy-shell notifications dismissAll >/dev/null 2>&1 || true
+hyprctl dispatch movecursor 5 795 >/dev/null 2>&1 || true
 python3 -I - "$out/pressure.csv" <<'PY' &
 import json, os, subprocess, sys, time
 log = open(sys.argv[1], "w")
@@ -86,7 +89,16 @@ while time.monotonic() - start < 300:
         break
     if s.get("level") == "critical":
         # Hold what is allocated; munin should stay critical and open.
-        critical_since = critical_since or time.monotonic()
+        if critical_since is None:
+            critical_since = time.monotonic()
+            shot = False
+        if not shot and time.monotonic() - critical_since > 5:
+            # The preview: the panel munin opened itself, under real pressure.
+            try:
+                subprocess.run(["grim", os.path.join(os.path.dirname(sys.argv[1]), "preview-full.png")], timeout=10)
+            except Exception:
+                pass
+            shot = True
         if time.monotonic() - critical_since > 15:
             break
     else:

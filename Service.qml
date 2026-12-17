@@ -128,7 +128,7 @@ Item {
     // A level falls only after about 12 calm seconds, at any sample rate.
     var next = Model.nextLevel(level, result.level, calmSamples, Math.max(3, Math.ceil(12000 / pollMs)))
     calmSamples = next.calm
-    reasons = result.reasons
+    reasons = Model.shownReasons(reasons, result, next.level)
     if (next.level === level) return
     level = next.level
 

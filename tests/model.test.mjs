@@ -194,3 +194,13 @@ test("sampling speeds up once memory gets tight or an alert is up", () => {
   assert.equal(M.pollMs(null, M.LEVEL_OK, c), 4000)
   assert.equal(M.pollMs(m(60), M.LEVEL_OK, M.config({ pollSeconds: 10 })), 10000)
 })
+
+// Found on the VM: after the pressure eased, the panel said "running out of
+// memory" over "nothing to worry about", and the bar said 0 %.
+test("reasons stay while the level is held up by the calm period", () => {
+  const calm = { level: M.LEVEL_OK, reasons: [] }
+  assert.deepEqual(plain(M.shownReasons(["available"], calm, M.LEVEL_CRITICAL)), ["available"])
+  assert.deepEqual(plain(M.shownReasons(["available"], calm, M.LEVEL_OK)), [])
+  const now = { level: M.LEVEL_WARNING, reasons: ["psi"] }
+  assert.deepEqual(plain(M.shownReasons(["available"], now, M.LEVEL_WARNING)), ["psi"])
+})
