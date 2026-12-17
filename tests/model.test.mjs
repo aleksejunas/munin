@@ -170,3 +170,15 @@ test("simulating on a machine without a swapfile invents no disk swap", () => {
   assert.equal(m.disk.used, 0)
   assert.equal(M.evaluate(m, M.config(null)).level, M.LEVEL_CRITICAL)
 })
+
+test("the bar shows the number behind the most serious reason", () => {
+  const m = { memory: { total: 4000, available: 87 }, zram: { size: 4000, used: 400 },
+    disk: { size: 0, used: 0 }, psi: { someAvg10: 8.5 }, tmp: { used: 9 } }
+  const r = M.evaluate(m, M.config(null)).reasons
+  const f = M.barFigure(m, r)
+  assert.equal(f.kind, "used")
+  assert.ok(f.value > 97)
+  assert.deepEqual(plain(M.barFigure(m, ["zram"])), { kind: "zram", value: 10 })
+  assert.deepEqual(plain(M.barFigure(m, ["swap"])), { kind: "swap", value: 0 })
+  assert.equal(M.barFigure(null, []).kind, "zram")
+})

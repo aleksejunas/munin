@@ -98,7 +98,9 @@ Item {
 
   function receive(data) {
     if (!data) return
-    if (root.frozen) root.pendingDetails = data
+    // Hold back updates while the pointer is over the lists, never the first
+    // load: a panel that opens under a resting pointer would stay empty.
+    if (root.frozen && root.details) root.pendingDetails = data
     else apply(data)
   }
 

@@ -5,7 +5,8 @@ import qs.Ui
 import "Model.js" as Model
 
 // A quiet memory chip in the bar. Calm when all is well, yellow at the warning
-// level and red at the critical one, with the zram fill beside it then.
+// level and red at the critical one, with the number behind the alert
+// beside it then (memory in use, zram fill, disk swap, pressure or /tmp).
 // Left click opens the munin panel; right click snoozes (or wakes)
 // alerts for 15 minutes.
 BarWidget {
@@ -21,12 +22,19 @@ BarWidget {
   property real zramPercent: guard ? guard.zramPercent : 0
   property bool snoozed: guard ? guard.snoozed : false
   property var metrics: guard ? guard.metrics : null
+  property var reasons: guard ? guard.reasons : []
 
   readonly property bool alerting: level !== "ok"
   readonly property string glyph: snoozed ? "󰂠" : (level === "critical" ? "󰀦" : "󰍛")
-  readonly property string label: alerting && !vertical
-    ? glyph + " " + strings.t("bar.percent").arg(Commons.I18n.formatNumber(Math.round(zramPercent)))
-    : glyph
+  // Without real metrics (agent look --set zramPercent=95) the zram figure
+  // stands in, so every state can still be looked at.
+  readonly property var figure: metrics
+    ? Model.barFigure(metrics, reasons)
+    : { kind: "zram", value: zramPercent }
+  readonly property string figureText: figure.kind === "swap" || figure.kind === "tmp"
+    ? Model.bytes(figure.value, Commons.I18n.formatNumber)
+    : strings.t("bar.percent").arg(Commons.I18n.formatNumber(Math.round(figure.value)))
+  readonly property string label: alerting && !vertical ? glyph + " " + figureText : glyph
 
   implicitWidth: button.implicitWidth
   implicitHeight: button.implicitHeight

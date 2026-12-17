@@ -285,3 +285,18 @@ function simulate(name, real) {
 var PARKED_KEY = /^(munin|hproj):[A-Za-z0-9._-]{1,128}$/
 
 function validParkedKey(key) { return typeof key === "string" && PARKED_KEY.test(key) }
+
+// The figure the bar shows beside its glyph while alerting: the number
+// behind the most serious reason, so the bar never shows a calm zram 10 %
+// while memory runs out. Returns { kind, value }: "used" and "zram" and
+// "psi" are percentages, "swap" and "tmp" are bytes.
+function barFigure(m, reasons) {
+  var top = reasons && reasons.length ? reasons[0] : "zram"
+  if (!m) return { kind: "zram", value: 0 }
+  if (top === "available" && m.memory && m.memory.total > 0)
+    return { kind: "used", value: 100 - 100 * m.memory.available / m.memory.total }
+  if (top === "swap" && m.disk) return { kind: "swap", value: m.disk.used }
+  if (top === "psi" && m.psi) return { kind: "psi", value: m.psi.someAvg10 }
+  if (top === "tmp" && m.tmp) return { kind: "tmp", value: m.tmp.used }
+  return { kind: "zram", value: zramPercent(m) }
+}
