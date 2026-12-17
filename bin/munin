@@ -447,6 +447,21 @@ def herdr_run(*args, timeout=5):
     return data if isinstance(data, dict) else None
 
 
+def dig(data, *keys):
+    """data[k1][k2]... where every step must be an object, else None. Input
+    from herdr and from files may have any shape; a list or a string where
+    an object belongs must never raise."""
+    for key in keys:
+        if not isinstance(data, dict):
+            return None
+        data = data.get(key)
+    return data
+
+
+def as_list(value):
+    return value if isinstance(value, list) else []
+
+
 def result_list(data, key):
     result = data.get("result") if isinstance(data, dict) else None
     items = result.get(key) if isinstance(result, dict) else None
@@ -508,7 +523,10 @@ def slug(text):
 
 
 def valid_cwd(path):
+    """An absolute, normalised (no .., no //, no trailing /), printable path
+    to a folder that exists. Anything else from a parked file means HOME."""
     return (isinstance(path, str) and path.startswith("/") and len(path) <= MAX_PATH
+            and os.path.normpath(path) == path and not path.startswith("//")
             and clean_text(path, MAX_PATH) == path and os.path.isdir(path))
 
 
@@ -526,8 +544,7 @@ def builtin_park(ws_id):
     panes = result_list(herdr_run("pane", "list", "--workspace", ws_id), "panes")
     if workspace is None or not panes:
         return {"ok": False, "error": "workspace not found"}
-    info = (workspace.get("result") or {}).get("workspace") or {}
-    label = clean_text(info.get("label"), MAX_LABEL) or ws_id
+    label = clean_text(dig(workspace, "result", "workspace", "label"), MAX_LABEL) or ws_id
 
     record = {"version": 1, "name": label, "parked_at": int(time.time()), "tabs": []}
     for tab in tabs:
@@ -604,14 +621,16 @@ def parked_entries():
             data = load_parked(os.path.join(directory, name))
             if data is None:
                 continue
-            panes = sum(len(t.get("panes") or []) for t in data["tabs"] if isinstance(t, dict))
+            panes = sum(len(as_list(t.get("panes"))) for t in data["tabs"] if isinstance(t, dict))
             parked_at = data.get("parked_at")
             entries.append({
                 "key": f"{source}:{name[:-5]}",
                 "source": source,
                 "name": clean_text(data.get("name"), MAX_LABEL) or name[:-5],
                 "panes": bounded_int(panes, 0, 999),
-                "parkedAt": parked_at if isinstance(parked_at, (int, str)) else None,
+                "parkedAt": (bounded_int(parked_at, 0, 2**53) if isinstance(parked_at, int)
+                             and not isinstance(parked_at, bool)
+                             else clean_text(parked_at, 40) if isinstance(parked_at, str) else None),
             })
     return entries
 
@@ -631,7 +650,7 @@ def builtin_restore(data):
     for tab in data["tabs"][:32]:
         if not isinstance(tab, dict):
             continue
-        panes = [p for p in (tab.get("panes") or []) if isinstance(p, dict)][:16]
+        panes = [p for p in as_list(tab.get("panes")) if isinstance(p, dict)][:16]
         if not panes:
             continue
         cwd = panes[0].get("cwd") if valid_cwd(panes[0].get("cwd")) else HOME
@@ -643,14 +662,14 @@ def builtin_restore(data):
             # holds the fake herdr to the same parsing.
             out = herdr_run("workspace", "create", "--cwd", cwd, "--label",
                             clean_text(data.get("name"), MAX_LABEL) or "parked", "--focus")
-            workspace_id = ((out or {}).get("result") or {}).get("workspace", {}).get("workspace_id")
+            workspace_id = dig(out, "result", "workspace", "workspace_id")
             if not isinstance(workspace_id, str) or not WORKSPACE_ID.match(workspace_id):
                 return False
             first = False
         else:
             out = herdr_run("tab", "create", "--workspace", workspace_id, "--cwd", cwd,
                             "--label", label, "--no-focus")
-        pane_id = ((out or {}).get("result") or {}).get("root_pane", {}).get("pane_id")
+        pane_id = dig(out, "result", "root_pane", "pane_id")
         for index, pane in enumerate(panes):
             if not isinstance(pane_id, str) or not PANE_ID.match(pane_id):
                 break
@@ -658,7 +677,7 @@ def builtin_restore(data):
                 cwd = pane.get("cwd") if valid_cwd(pane.get("cwd")) else HOME
                 out = herdr_run("pane", "split", pane_id, "--direction", "right",
                                 "--cwd", cwd, "--no-focus")
-                pane_id = ((out or {}).get("result") or {}).get("pane", {}).get("pane_id")
+                pane_id = dig(out, "result", "pane", "pane_id")
                 if not isinstance(pane_id, str) or not PANE_ID.match(pane_id):
                     break
             command = resume_command(pane.get("agent"), pane.get("session"))

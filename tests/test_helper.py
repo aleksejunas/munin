@@ -488,7 +488,8 @@ class RestoreTests(unittest.TestCase):
         parked = isolated_state(self)
         panes = [{"cwd": cwd, "agent": "claude", "session": session}
                  for cwd, session in [("relative/dir", "x; rm -rf ~"), ("/nonexistent/x", "$(id)"),
-                                      ("/tmp\n", UUID + " && reboot"), (7, None)]]
+                                      ("/tmp\n", UUID + " && reboot"), (7, None),
+                                      ("/tmp/../etc", None), ("//tmp", None), ("/tmp/", None)]]
         panes.append({"cwd": "/tmp", "agent": "$(id)", "session": UUID})
         self.write(parked, "evil", {"name": HOSTILE[0], "tabs": [{"label": HOSTILE[1], "panes": panes}]})
         fake = self.herdr()

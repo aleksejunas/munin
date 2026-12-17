@@ -33,6 +33,8 @@ jobs:
         run: node --test tests/model.test.mjs tests/fuzz.test.mjs
       - name: Helper tests
         run: python3 -I -W error::ResourceWarning tests/test_helper.py
+      - name: Helper fuzzing
+        run: python3 -I -W error::ResourceWarning tests/fuzz_helper.py
       - name: Repository checks
         run: python3 -I tests/check_repo.py
       - name: Manifest and catalogs parse
