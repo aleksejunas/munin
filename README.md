@@ -128,13 +128,13 @@ memory for real (`tests/vm/`).
 Write the notes under `## X.Y.Z (unreleased)` in `CHANGELOG.md`, then:
 
 ```sh
-tools/release X.Y.Z
+.github/scripts/release X.Y.Z
 ```
 
 It runs every test, bumps the version, tags and pushes, waits for CI, and
 then shows the marketplace's verification request for the new commit,
-sending it only if you say yes. `tools/release --verify` does that last
-step alone for the newest tag.
+sending it only if you say yes. `.github/scripts/release --verify` does
+that last step alone for the newest tag.
 
 ## License
 

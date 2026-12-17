@@ -2,8 +2,8 @@
 # Releases munin: checks, version bump, signed tag, CI, and the request that
 # lets the Omarchy marketplace verify the new commit.
 #
-#   tools/release 0.2.0
-#   tools/release --verify    only step 5, for the newest tag on main
+#   .github/scripts/release 0.2.0
+#   .github/scripts/release --verify    only step 5, for the newest tag on main
 #
 # Before running it, write the release notes under "## 0.2.0 (unreleased)"
 # in CHANGELOG.md. The script then:
@@ -22,7 +22,7 @@ set -euo pipefail
 
 repo=aleksejunas/munin
 marketplace=omacom/omarchy-plugin-marketplace
-root=$(cd "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+root=$(cd "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
 cd "$root"
 
 say() { printf '\n\033[1m%s\033[0m\n' "$*"; }
@@ -85,7 +85,7 @@ verify() {
   if [[ $answer == [yY] ]]; then
     gh issue create -R "$marketplace" --title "$title" --body "$body"
   else
-    echo "Not sent. To send it later: tools/release --verify"
+    echo "Not sent. To send it later: .github/scripts/release --verify"
   fi
 }
 
@@ -103,7 +103,7 @@ if [[ ${1:-} == --verify ]]; then
 fi
 
 version=${1:-}
-[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "usage: tools/release X.Y.Z | tools/release --verify"
+[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "usage: .github/scripts/release X.Y.Z | .github/scripts/release --verify"
 tag="v$version"
 current=$(jq -r .version manifest.json)
 
