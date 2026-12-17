@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0 (unreleased)
+## 0.1.0 (2026-12-17)
 
 First public version.
 
@@ -15,4 +15,6 @@ First public version.
   has open.
 - IPC through `omarchy-shell munin`: open, close, toggle, status, refresh,
   snooze, unsnooze, simulate and resetAlerts.
+- Warns on low available memory as well, sampling every second when memory
+  gets tight; tested under real pressure on a stock Omarchy VM.
 - English and Norwegian.
