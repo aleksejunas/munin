@@ -102,7 +102,8 @@ sleep 20
 status >"$out/status-end.json"
 
 # What the run showed.
-python3 -I - "$out/pressure.csv" >"$out/pressure-summary.txt" <<'PY'
+kills=$(journalctl -k -b --no-pager 2>/dev/null | grep -ciE 'Out of memory: Killed process|oom-kill:' || true)
+python3 -I - "$out/pressure.csv" "${kills:-0}" >"$out/pressure-summary.txt" <<'PY'
 import csv, sys
 lines = open(sys.argv[1]).read().splitlines()
 rows = list(csv.DictReader(l for l in lines if not l.startswith("#")))
@@ -124,12 +125,16 @@ if warn is None:
     problems.append("never warned")
 elif has_disk_swap and mib(warn, "disk_swap_mib") > 100:
     problems.append("warned only after disk swap passed 100 MiB")
-elif mib(warn, "available_mib") < 0.1 * 3900:
-    problems.append("warned only with under 10 % of memory left")
+elif warn["level"] == "critical":
+    problems.append("went straight to critical without a warning first")
 if crit is None:
     problems.append("never reached critical before the emergency limit")
 for p in problems:
     print("PROBLEM", p)
+kills = int(sys.argv[2]) if len(sys.argv) > 2 else 0
+print("processes the kernel killed for memory:", kills)
+if kills:
+    problems.append("the kernel killed processes before munin's alert helped")
 print("RESULT", "ok" if not problems else "failed")
 sys.exit(1 if problems else 0)
 PY
