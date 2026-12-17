@@ -276,11 +276,32 @@ class GroupingTests(unittest.TestCase):
 
 # ------------------------------------------------------------------ herdr
 
+# Parses options the way the real herdr does (checked against herdr itself):
+# a value option takes the next argument whatever it looks like, and
+# --option=value or an unknown option is an error. A fake that accepted more
+# than herdr would pass tests that herdr fails.
 FAKE_HERDR = r'''#!/usr/bin/env python3
 import json, os, sys
+VALUE = {"--cwd", "--label", "--workspace", "--direction", "--env"}
+FLAGS = {"--focus", "--no-focus"}
 log = os.environ["FAKE_LOG"]
 with open(log, "a") as h:
     h.write(json.dumps(sys.argv[1:]) + "\n")
+args, options, i = sys.argv[3:], {}, 0
+while i < len(args):
+    arg = args[i]
+    if arg in VALUE and i + 1 < len(args):
+        options[arg] = args[i + 1]
+        i += 2
+        continue
+    if arg in FLAGS:
+        options[arg] = True
+    elif arg.startswith("-"):
+        print("unknown option: " + arg, file=sys.stderr)
+        sys.exit(2)
+    i += 1
+with open(log + ".options", "a") as h:
+    h.write(json.dumps(options) + "\n")
 fixtures = json.load(open(os.environ["FAKE_FIXTURES"]))
 key = " ".join(sys.argv[1:3])
 out = fixtures.get(key)
@@ -309,6 +330,12 @@ class FakeHerdr:
             patcher = mock.patch.object(mg, name, value)
             patcher.start()
             test.addCleanup(patcher.stop)
+
+    def options(self):
+        if not os.path.exists(self.log + ".options"):
+            return []
+        with open(self.log + ".options") as handle:
+            return [json.loads(line) for line in handle]
 
     def calls(self):
         if not os.path.exists(self.log):
@@ -468,10 +495,20 @@ class RestoreTests(unittest.TestCase):
         mg.cmd_restore(["munin:evil"])
         calls = fake.calls()
         self.assertFalse([c for c in calls if c[:2] == ["pane", "run"]], calls)
-        for call in calls:
-            if "--cwd" in call:
-                cwd = call[call.index("--cwd") + 1]
-                self.assertTrue(cwd in ("/tmp", mg.HOME), cwd)
+        for options in fake.options():
+            if "--cwd" in options:
+                self.assertIn(options["--cwd"], ("/tmp", mg.HOME))
+
+    def test_values_from_files_are_never_read_as_flags(self):
+        parked = isolated_state(self)
+        hostile = ["--focus", "-x", "--env", "--help"]
+        self.write(parked, "flags", {"name": hostile[0], "tabs": [
+            {"label": label, "panes": [{"cwd": "/tmp"}]} for label in hostile]})
+        fake = self.herdr()
+        self.assertTrue(mg.cmd_restore(["munin:flags"])["ok"])
+        labels = [o.get("--label") for o in fake.options() if "--label" in o]
+        self.assertEqual(labels, ["--focus", "-x", "--env", "--help"])
+        self.assertNotIn("--env", [k for o in fake.options() for k in o])
 
     def test_rejects_hostile_keys(self):
         isolated_state(self)
@@ -492,6 +529,21 @@ class RestoreTests(unittest.TestCase):
         os.symlink("/etc/passwd", os.path.join(parked, "link.json"))
         self.assertEqual(mg.parked_entries(), [])
         self.assertFalse(mg.cmd_restore(["munin:link"])["ok"])
+
+    def test_a_broken_hproj_gives_an_answer_not_a_traceback(self):
+        parked = isolated_state(self)
+        hproj_dir = os.path.join(os.path.dirname(parked), "hproj")
+        os.makedirs(hproj_dir, mode=0o700)
+        with open(os.path.join(hproj_dir, "frigg.json"), "w") as handle:
+            json.dump({"name": "frigg", "path": "/tmp", "tabs": []}, handle)
+        broken = os.path.join(os.path.dirname(parked), "hproj-bin")
+        with open(broken, "w") as handle:
+            handle.write("not a program")
+        os.chmod(broken, 0o644)
+        with mock.patch.object(mg, "HPROJ", broken), mock.patch.object(mg, "HPROJ_PARKED_DIR", hproj_dir):
+            self.assertFalse(mg.cmd_forget(["hproj:frigg"])["ok"])
+            self.assertFalse(mg.cmd_restore(["hproj:frigg"])["ok"])
+            self.assertFalse(mg.cmd_park(["wQ"])["ok"])
 
     def test_forget_refuses_a_symlink(self):
         parked = isolated_state(self)

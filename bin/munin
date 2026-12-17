@@ -637,6 +637,10 @@ def builtin_restore(data):
         cwd = panes[0].get("cwd") if valid_cwd(panes[0].get("cwd")) else HOME
         label = clean_text(tab.get("label"), MAX_LABEL) or "1"
         if first:
+            # herdr takes the argument after a value option as its value, even
+            # one that starts with "-", and rejects --option=value: a label
+            # like "--focus" from the file stays a label. tests/test_helper.py
+            # holds the fake herdr to the same parsing.
             out = herdr_run("workspace", "create", "--cwd", cwd, "--label",
                             clean_text(data.get("name"), MAX_LABEL) or "parked", "--focus")
             workspace_id = ((out or {}).get("result") or {}).get("workspace", {}).get("workspace_id")
@@ -701,8 +705,11 @@ def cmd_forget(args):
         target = data.get("path") if data else None
         if not HPROJ or not isinstance(target, str) or not target.startswith("/"):
             return {"ok": False, "error": "cannot forget"}
-        out = subprocess.run([HPROJ, "forget", target], capture_output=True,
-                             text=True, timeout=10, check=False)
+        try:
+            out = subprocess.run([HPROJ, "forget", target], capture_output=True,
+                                 text=True, timeout=10, check=False)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            return {"ok": False, "error": clean_text(error, 120)}
         return {"ok": out.returncode == 0}
     try:
         info = os.lstat(path)
