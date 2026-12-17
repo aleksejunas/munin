@@ -9,15 +9,16 @@ and clear old Claude Code scratchpads.
 
 ## Why another memory plugin
 
-Most memory widgets show how full RAM is. On Omarchy that number says
-little: zram compresses memory first, and the machine only slows down once
-zram fills and the kernel starts paging to the swapfile. munin watches that
-chain instead:
+Most memory widgets show one number, how full RAM is. On Omarchy, memory
+runs out in stages: zram compresses what doesn't fit, a swapfile (if you
+have one) takes the rest, and the kernel starts stalling programs. munin
+watches each stage and warns at the first one that looks wrong:
 
-1. **zram** fill, against the size of the zram device
-2. **disk swap** in use, which is when things get slow
-3. **PSI** (`/proc/pressure/memory`), the time tasks spend waiting on memory
-4. **`/tmp`**, which lives in RAM
+1. **available memory**, as a share of RAM
+2. **zram** fill, against the size of the zram device
+3. **disk swap** in use, which is when things get slow
+4. **PSI** (`/proc/pressure/memory`), the time tasks spend waiting on memory
+5. **`/tmp`**, which lives in RAM
 
 It turns yellow at the warning level and red at critical. At critical it
 sends a notification and opens its panel, without taking your keyboard.
@@ -59,6 +60,8 @@ Change them in the bar settings, on munin's entry.
 
 | Setting           | Default | Meaning                                    |
 | ----------------- | ------- | ------------------------------------------ |
+| `availWarnPercent`| 15      | Warn below this much available memory (%)  |
+| `availCritPercent`| 7       | Critical below this much available (%)     |
 | `zramWarnPercent` | 75      | Warn when zram is this full (%)            |
 | `zramCritPercent` | 90      | Critical when zram is this full (%)        |
 | `swapWarnMiB`     | 100     | Warn when disk swap holds more (MiB)       |

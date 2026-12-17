@@ -135,3 +135,30 @@ test("parked keys are validated like the helper does", () => {
   for (const bad of ["munin:../x", "evil:x", "munin:", "munin:a/b", "munin:a\n", "hproj:" + "x".repeat(200), 7])
     assert.equal(M.validParkedKey(bad), false, String(bad))
 })
+
+// Found on a stock Omarchy VM (zram only, no swapfile): with 210 MiB of
+// 3.9 GiB available munin still said ok, because zram was only 12 % full
+// and PSI was calm until the very end.
+test("little available memory raises the level even when zram is calm", () => {
+  const c = M.config(null)
+  const total = 4091686912
+  const at = (available) => M.evaluate({
+    memory: { total, available },
+    zram: { size: total, used: 485 * 1048576, memUsed: 200 * 1048576 },
+    disk: { size: 0, used: 0 },
+    psi: { someAvg10: 0.3, fullAvg10: 0 },
+    tmp: { size: 0, used: 0 },
+  }, c)
+  assert.equal(at(total * 0.5).level, M.LEVEL_OK)
+  assert.equal(at(918 * 1048576).level, M.LEVEL_OK)
+  assert.equal(at(Math.round(total * 0.09)).level, M.LEVEL_WARNING)
+  assert.deepEqual(plain(at(Math.round(total * 0.09)).reasons), ["available"])
+  assert.equal(at(210 * 1048576).level, M.LEVEL_CRITICAL)
+  assert.equal(at(210 * 1048576).reasons[0], "available")
+})
+
+test("available thresholds are clamped and ordered", () => {
+  const c = M.config({ availWarnPercent: 3, availCritPercent: 8 })
+  assert.ok(c.availCritPercent <= c.availWarnPercent)
+  assert.equal(M.config({ availWarnPercent: 0 }).availWarnPercent >= 1, true)
+})

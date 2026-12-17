@@ -99,5 +99,6 @@
   "action.forgetTip": "Delete the saved layout; click twice",
   "result.restored": "Workspace restored.",
   "result.restoreFailed": "Couldn't restore the workspace.",
-  "result.forgotten": "Parked workspace forgotten."
+  "result.forgotten": "Parked workspace forgotten.",
+  "reason.available": "memory is nearly used up"
 }

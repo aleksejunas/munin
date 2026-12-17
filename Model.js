@@ -15,6 +15,8 @@ var MIB = 1024 * 1024
 
 var DEFAULTS = {
   pollSeconds: 4,
+  availWarnPercent: 15,
+  availCritPercent: 7,
   zramWarnPercent: 75,
   zramCritPercent: 90,
   swapWarnMiB: 100,
@@ -57,6 +59,8 @@ function config(entry) {
   var d = DEFAULTS
   var c = {
     pollSeconds: num(e.pollSeconds, d.pollSeconds, 2, 30),
+    availWarnPercent: num(e.availWarnPercent, d.availWarnPercent, 1, 50),
+    availCritPercent: num(e.availCritPercent, d.availCritPercent, 1, 50),
     zramWarnPercent: num(e.zramWarnPercent, d.zramWarnPercent, 10, 100),
     zramCritPercent: num(e.zramCritPercent, d.zramCritPercent, 10, 100),
     swapWarnMiB: num(e.swapWarnMiB, d.swapWarnMiB, 1, 1048576),
@@ -71,6 +75,7 @@ function config(entry) {
     processCount: Math.round(num(e.processCount, d.processCount, 3, 12))
   }
   // A critical threshold below its warning would skip the warning step.
+  c.availCritPercent = Math.min(c.availCritPercent, c.availWarnPercent)
   c.zramCritPercent = Math.max(c.zramCritPercent, c.zramWarnPercent)
   c.swapCritMiB = Math.max(c.swapCritMiB, c.swapWarnMiB)
   return c
@@ -153,6 +158,12 @@ function evaluate(m, c) {
   var swapMiB = m.disk ? m.disk.used / MIB : 0
   var tmpMiB = m.tmp ? m.tmp.used / MIB : 0
   var psiSome = m.psi ? m.psi.someAvg10 : 0
+  // Omarchy swaps to zram only, and the kernel fills zram late: on a stock
+  // install memory runs out with zram nearly empty. What is left counts.
+  var availPercent = m.memory && m.memory.total > 0 ? 100 * m.memory.available / m.memory.total : 100
+
+  if (availPercent < c.availCritPercent) crit.push("available")
+  else if (availPercent < c.availWarnPercent) warn.push("available")
 
   if (m.zram && zp >= c.zramCritPercent) crit.push("zram")
   else if (m.zram && zp >= c.zramWarnPercent) warn.push("zram")
