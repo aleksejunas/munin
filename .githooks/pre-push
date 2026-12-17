@@ -1,0 +1,6 @@
+#!/bin/sh
+set -e
+node --test tests/model.test.mjs
+python3 -I tests/test_helper.py
+python3 -I tests/check_repo.py
+

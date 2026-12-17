@@ -110,8 +110,17 @@ python3 -I tests/check_repo.py
 omarchy plugin validate .
 ```
 
-CI also runs the marketplace's own security scan on every pushed commit;
-`tests/marketplace_baseline.mjs` explains how to run it by hand.
+A pre-push hook runs the same tests before anything leaves your machine.
+Turn it on once per clone:
+
+```sh
+git config core.hooksPath .githooks
+```
+
+CI runs the tests on every push, plus the marketplace's own security scan;
+`tests/marketplace_baseline.mjs` explains how to run that by hand. A weekly
+job installs munin on the current Omarchy release in a VM and fills its
+memory for real (`tests/vm/`).
 
 ## License
 
