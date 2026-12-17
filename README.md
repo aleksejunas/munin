@@ -101,7 +101,7 @@ and how to report a problem.
 ## Development
 
 ```sh
-node --test tests/
+node --test tests/model.test.mjs
 python3 -I tests/test_helper.py
 python3 -I tests/check_repo.py
 omarchy plugin validate .
