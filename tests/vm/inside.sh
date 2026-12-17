@@ -33,8 +33,10 @@ status >"$out/status-start.json"
 # The widget in each state, and the helper's view of this machine.
 for set in "level=ok" "level=warning zramPercent=80" "level=critical zramPercent=95" "snoozed=true"; do
   name=$(echo "$set" | cut -d' ' -f1 | tr '=' '-')
-  # shellcheck disable=SC2086
-  omarchy agent look plugin ~/.config/omarchy/plugins/$id $(printf -- '--set %s ' $set) \
+  args=()
+  read -ra pairs <<<"$set"
+  for pair in "${pairs[@]}"; do args+=(--set "$pair"); done
+  omarchy agent look plugin ~/.config/omarchy/plugins/$id "${args[@]}" \
     --out "$out/widget-$name.png" >>"$out/look.txt" 2>&1
 done
 check bash -c "! grep -qi error '$out/look.txt'"
