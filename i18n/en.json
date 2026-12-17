@@ -100,5 +100,6 @@
   "result.restored": "Workspace restored.",
   "result.restoreFailed": "Couldn't restore the workspace.",
   "result.forgotten": "Parked workspace forgotten.",
-  "reason.available": "memory is nearly used up"
+  "reason.available": "memory is nearly used up",
+  "status.noSwapfile": "no swapfile"
 }

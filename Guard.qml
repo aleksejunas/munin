@@ -500,8 +500,9 @@ Item {
             Stat {
               width: stats.cell
               caption: strings.t("status.disk")
-              value: stats.m && stats.m.disk ? root.fmt(stats.m.disk.used) : "–"
-              detail: stats.m && stats.m.disk ? strings.t("status.ofTotal").arg(root.fmt(stats.m.disk.size)) : ""
+              readonly property bool hasSwapfile: !!(stats.m && stats.m.disk && stats.m.disk.size > 0)
+              value: hasSwapfile ? root.fmt(stats.m.disk.used) : "–"
+              detail: hasSwapfile ? strings.t("status.ofTotal").arg(root.fmt(stats.m.disk.size)) : strings.t("status.noSwapfile")
               hot: stats.reasons.indexOf("swap") !== -1
             }
             Stat {

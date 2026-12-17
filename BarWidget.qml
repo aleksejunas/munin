@@ -45,7 +45,7 @@ BarWidget {
     if (m.zram) lines.push(strings.t("stat.zram")
       .arg(Commons.I18n.formatNumber(Math.round(Model.zramPercent(m))))
       .arg(fmt(m.zram.used)).arg(fmt(m.zram.memUsed)))
-    if (m.disk) lines.push(strings.t("stat.disk").arg(fmt(m.disk.used)))
+    if (m.disk && m.disk.size > 0) lines.push(strings.t("stat.disk").arg(fmt(m.disk.used)))
     if (m.tmp) lines.push(strings.t("stat.tmp").arg(fmt(m.tmp.used)))
     return lines.join("\n")
   }

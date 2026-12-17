@@ -162,3 +162,11 @@ test("available thresholds are clamped and ordered", () => {
   assert.ok(c.availCritPercent <= c.availWarnPercent)
   assert.equal(M.config({ availWarnPercent: 0 }).availWarnPercent >= 1, true)
 })
+
+test("simulating on a machine without a swapfile invents no disk swap", () => {
+  const real = { memory: { total: 4 << 30, available: 3 << 30 }, zram: { size: 4 << 30, used: 0, memUsed: 0 },
+    disk: { size: 0, used: 0 }, psi: { someAvg10: 0 }, tmp: { size: 0, used: 0 } }
+  const m = M.simulate("critical", real)
+  assert.equal(m.disk.used, 0)
+  assert.equal(M.evaluate(m, M.config(null)).level, M.LEVEL_CRITICAL)
+})

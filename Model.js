@@ -274,7 +274,8 @@ function simulate(name, real) {
   m.zram.memUsed = Math.round(m.zram.used / 3)
   m.memory.available = Math.round(m.memory.total * (critical ? 0.03 : 0.1))
   if (critical) {
-    m.disk.used = Math.max(m.disk.used, 700 * MIB)
+    // Only a machine with a swapfile can page to it.
+    if (m.disk.size > 0) m.disk.used = Math.min(m.disk.size, Math.max(m.disk.used, 700 * MIB))
     m.psi.someAvg10 = Math.max(m.psi.someAvg10, 22)
   }
   m.simulated = name
