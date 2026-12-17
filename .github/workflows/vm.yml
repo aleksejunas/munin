@@ -44,13 +44,13 @@ jobs:
           sudo apt-get install -y -qq --no-install-recommends aria2
           curl -fsS --retry 3 -o /tmp/latest.json "$SITE/stable/latest.json"
           jq -r '"Image: Omarchy \(.omarchy_version), kernel \(.kernel)"' /tmp/latest.json | tee -a "$GITHUB_STEP_SUMMARY"
-          dest=/dev/shm/image
+          dest="$RUNNER_TEMP/image"
           mkdir -p "$dest"
           unpacked=$(jq -r .vm.unpacked /tmp/latest.json)
           for file in vmlinuz initrd cmdline; do
             curl -fsS --retry 3 -o "$dest/$file" "$unpacked$file"
           done
-          aria2c --quiet -x 16 -s 16 -d "$dest" -o base.qcow2 "$(jq -r .vm.url /tmp/latest.json)"
+          aria2c --quiet --file-allocation=none -x 16 -s 16 -d "$dest" -o base.qcow2 "$(jq -r .vm.url /tmp/latest.json)"
           (cd "$dest" && echo "$(jq -r .vm.sha256 /tmp/latest.json)  base.qcow2" | sha256sum -c -)
           wait "$pull"
 
@@ -60,7 +60,7 @@ jobs:
           sudo chmod 0666 /dev/kvm
           git archive --prefix=munin/ -o munin.tar HEAD
           docker run --rm --device /dev/kvm --tmpfs /tmp:rw,size=2g \
-            -v "$PWD:/w" -v /dev/shm/image:/image:ro -w /w \
+            -v "$PWD:/w" -v "$RUNNER_TEMP/image:/image:ro" -w /w \
             -e VM_STATE_DIR=/tmp -e MEM=4G -e SMP=2 -e MUNIN_TAR=/w/munin.tar \
             "$QEMU_IMAGE" bash -euo pipefail -c '
               tests/vm/run /image /w/vm-out
