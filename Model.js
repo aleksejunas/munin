@@ -32,8 +32,10 @@ var DEFAULTS = {
 }
 
 function num(value, fallback, min, max) {
-  var n = Number(value)
-  if (value === undefined || value === null || value === "" || isNaN(n)) n = fallback
+  // Numbers, or text holding one; anything else falls back.
+  var n = typeof value === "number" ? value
+    : (typeof value === "string" && value.trim() !== "" ? Number(value) : NaN)
+  if (!isFinite(n)) n = fallback
   return Math.min(max, Math.max(min, n))
 }
 
@@ -83,12 +85,21 @@ function config(entry) {
 
 // ------------------------------------------------------------------ parsing
 
+// A count from a kernel file: plain digits only, never negative, never
+// past what a double holds exactly. Anything else (1e309, NaN, -1, hex) is 0,
+// so one odd field can't turn a percentage into Infinity or hide pressure.
+function count(text, scale) {
+  var s = String(text === undefined || text === null ? "" : text)
+  if (!/^[0-9]{1,16}$/.test(s)) return 0
+  return Math.min(Number(s) * (scale || 1), Number.MAX_SAFE_INTEGER)
+}
+
 function parseMeminfo(text) {
   var values = {}
   var lines = String(text || "").split("\n")
   for (var i = 0; i < lines.length; i++) {
     var m = /^(\w+):\s+(\d+)/.exec(lines[i])
-    if (m) values[m[1]] = Number(m[2]) * 1024
+    if (m) values[m[1]] = count(m[2], 1024)
   }
   return {
     total: values.MemTotal || 0,
@@ -105,9 +116,9 @@ function parseSwaps(text) {
   for (var i = 1; i < lines.length; i++) {
     var parts = lines[i].trim().split(/\s+/)
     if (parts.length < 5) continue
-    var size = Number(parts[2]) * 1024
-    var used = Number(parts[3]) * 1024
-    if (isNaN(size) || isNaN(used)) continue
+    if (!/^[0-9]+$/.test(parts[2]) || !/^[0-9]+$/.test(parts[3])) continue
+    var size = count(parts[2], 1024)
+    var used = Math.min(count(parts[3], 1024), size)
     if (parts[0].indexOf("/dev/zram") === 0) {
       if (!result.zram) result.zram = { name: parts[0], size: size, used: used }
     } else {
@@ -121,7 +132,7 @@ function parseSwaps(text) {
 // mm_stat: orig_data_size compr_data_size mem_used_total ...
 function parseMmStat(text) {
   var parts = String(text || "").trim().split(/\s+/)
-  function at(i) { var n = Number(parts[i]); return isNaN(n) ? 0 : n }
+  function at(i) { return count(parts[i]) }
   return { orig: at(0), compressed: at(1), memUsed: at(2) }
 }
 
@@ -129,8 +140,8 @@ function parsePsi(text) {
   var result = { someAvg10: 0, fullAvg10: 0 }
   var lines = String(text || "").split("\n")
   for (var i = 0; i < lines.length; i++) {
-    var m = /^(some|full)\s.*avg10=([0-9.]+)/.exec(lines[i])
-    if (m) result[m[1] + "Avg10"] = Number(m[2])
+    var m = /^(some|full)\s.*avg10=([0-9]{1,3}(\.[0-9]{1,4})?)(\s|$)/.exec(lines[i])
+    if (m) result[m[1] + "Avg10"] = Math.min(Number(m[2]), 100)
   }
   return result
 }
@@ -138,9 +149,12 @@ function parsePsi(text) {
 // `stat -f -c '%b %f %S' /tmp`: total blocks, free blocks, block size.
 function parseStatfs(text) {
   var parts = String(text || "").trim().split(/\s+/)
-  var blocks = Number(parts[0]), free = Number(parts[1]), bsize = Number(parts[2])
-  if (parts.length < 3 || isNaN(blocks) || isNaN(free) || isNaN(bsize)) return { size: 0, used: 0 }
-  return { size: blocks * bsize, used: (blocks - free) * bsize }
+  if (parts.length < 3) return { size: 0, used: 0 }
+  var blocks = count(parts[0]), free = Math.min(count(parts[1]), blocks), bsize = count(parts[2])
+  return {
+    size: Math.min(blocks * bsize, Number.MAX_SAFE_INTEGER),
+    used: Math.min((blocks - free) * bsize, Number.MAX_SAFE_INTEGER)
+  }
 }
 
 function zramPercent(m) {
@@ -226,8 +240,13 @@ function bytes(value, formatNumber) {
 // Settings and labels never reach a shell, but values from the helper are
 // still bounded before they are shown.
 function plain(value, limit) {
-  var s = String(value === undefined || value === null ? "" : value)
-  s = s.replace(/[\u0000-\u001f\u007f]/g, "")
+  // Text and numbers only: anything else from outside shows as nothing.
+  var s = typeof value === "string" ? value
+    : (typeof value === "number" && isFinite(value) ? String(value) : "")
+  // Control characters, and the invisible ones that reorder or hide text
+  // (bidi overrides, zero-width marks), which can make a name look like
+  // another.
+  s = s.replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb]/g, "")
   return s.length > limit ? s.slice(0, limit) : s
 }
 

@@ -169,8 +169,8 @@ Item {
 
   function workspaceLabel(id) {
     for (var i = 0; i < root.workspaces.length; i++)
-      if (root.workspaces[i].id === id) return Model.plain(root.workspaces[i].label, 80) || id
-    return id || ""
+      if (root.workspaces[i].id === id) return Model.plain(root.workspaces[i].label, 80) || Model.plain(id, 20)
+    return Model.plain(id, 20)
   }
 
   function describeResult(key, result) {
@@ -538,7 +538,7 @@ Item {
               ActionRow {
                 id: wsRow
                 required property var modelData
-                title: Model.plain(modelData.label, 80) || modelData.id
+                title: Model.plain(modelData.label, 80) || Model.plain(modelData.id, 20)
                 done: !!root.doneKeys[modelData.id]
                 caption: {
                   var ws = modelData
