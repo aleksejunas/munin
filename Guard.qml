@@ -105,6 +105,9 @@ Item {
   }
 
   function apply(data) {
+    // A fresh process list disarms a Force whose processes changed.
+    if (!Model.confirmStillValid(root.confirmKey, data && Array.isArray(data.apps) ? data.apps : []))
+      root.confirmKey = ""
     root.details = data
     root.pendingDetails = null
     root.doneKeys = ({})
@@ -152,7 +155,7 @@ Item {
     var targets = Model.validTargets(app.targets)
     if (targets.length === 0) return
     var key = (force ? "kill:" : "term:") + app.key
-    if (force && !confirmed(key)) return
+    if (force && !confirmed(Model.killConfirmKey(app))) return
     run(key, ["signal", force ? "KILL" : "TERM"].concat(targets))
   }
 
@@ -602,6 +605,7 @@ Item {
               required property var modelData
               readonly property string termKey: "term:" + modelData.key
               readonly property string killKey: "kill:" + modelData.key
+              readonly property string killConfirm: Model.killConfirmKey(modelData)
               title: Model.plain(modelData.name, 64)
               done: !!root.doneKeys[modelData.key]
               expandable: Array.isArray(modelData.members) && modelData.members.length > 1
@@ -633,9 +637,9 @@ Item {
               }
               RowButton {
                 visible: !appRow.modelData.protected
-                text: root.confirmKey === appRow.killKey ? strings.t("action.confirm")
+                text: root.confirmKey !== "" && root.confirmKey === appRow.killConfirm ? strings.t("action.confirm")
                   : (root.busyKey === appRow.killKey ? strings.t("action.working") : strings.t("action.force"))
-                foreground: root.confirmKey === appRow.killKey ? Commons.Color.urgent : root.fg
+                foreground: root.confirmKey !== "" && root.confirmKey === appRow.killConfirm ? Commons.Color.urgent : root.fg
                 tooltipText: strings.t("action.forceTip")
                 onClicked: root.quit(appRow.modelData, true)
               }

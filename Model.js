@@ -272,6 +272,26 @@ function validTargets(list) {
   return out
 }
 
+// The Force confirmation names the exact processes it was armed for, sorted,
+// so a second click after the group gained, lost or replaced a process arms
+// again instead of killing the new list.
+function killConfirmKey(app) {
+  if (!app || typeof app.key !== "string") return ""
+  var targets = validTargets(app.targets)
+  if (targets.length === 0) return ""
+  return "kill:" + plain(app.key, 200) + "|" + targets.slice().sort().join(",")
+}
+
+// Whether an armed Force confirmation still matches a group in a fresh
+// process list. Other confirmations (Forget) are not about processes.
+function confirmStillValid(confirmKey, apps) {
+  if (typeof confirmKey !== "string" || confirmKey.indexOf("kill:") !== 0) return true
+  if (!Array.isArray(apps)) return false
+  for (var i = 0; i < apps.length; i++)
+    if (killConfirmKey(apps[i]) === confirmKey) return true
+  return false
+}
+
 // ------------------------------------------------------------------ simulate
 
 var SIMULATIONS = ["warning", "critical"]

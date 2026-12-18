@@ -221,3 +221,25 @@ test("a simulation only ever makes things look worse", () => {
   assert.ok(sim.psi.someAvg10 >= real.psi.someAvg10)
   assert.ok(sim.disk.used >= real.disk.used)
 })
+
+// Marketplace review of 0.1.0: Force was armed for an app group, and the
+// second click killed whatever the refreshed group held by then. The
+// confirmation names the exact processes, and a new list disarms it.
+test("a Force confirmation is bound to the exact processes it was armed for", () => {
+  const app = { key: "app:firefox", targets: ["200:9", "100:7"] }
+  const armed = M.killConfirmKey(app)
+  assert.ok(armed.startsWith("kill:"))
+  assert.equal(M.killConfirmKey({ key: "app:firefox", targets: ["100:7", "200:9"] }), armed)
+  for (const changed of [["100:7"], ["100:7", "200:9", "300:1"], ["100:8", "200:9"]])
+    assert.notEqual(M.killConfirmKey({ key: "app:firefox", targets: changed }), armed, changed.join())
+  assert.equal(M.killConfirmKey({ key: "app:firefox", targets: [] }), "")
+  assert.equal(M.killConfirmKey({ key: "app:firefox", targets: ["$(id)"] }), "")
+  assert.equal(M.killConfirmKey(null), "")
+
+  assert.equal(M.confirmStillValid(armed, [app]), true)
+  assert.equal(M.confirmStillValid(armed, [{ key: "app:firefox", targets: ["100:7", "200:9", "300:1"] }]), false)
+  assert.equal(M.confirmStillValid(armed, []), false)
+  assert.equal(M.confirmStillValid(armed, null), false)
+  assert.equal(M.confirmStillValid("", []), true)
+  assert.equal(M.confirmStillValid("forget:munin:x", []), true)
+})
