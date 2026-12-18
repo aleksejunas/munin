@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "io.github.aleksejunas.munin",
   "name": "munin",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "author": "aleksejunas",
   "description": "Warns about memory pressure before the machine swaps to disk, with a panel to park herdr workspaces, quit the biggest apps and clear old scratchpads",
   "license": "MIT",
