@@ -786,6 +786,27 @@ class ScratchTests(unittest.TestCase):
         self.assertFalse(check({12: ("btop", 10, me), 10: ("systemd", 1, me)}, 12))
         self.assertFalse(check({}, 99))
 
+
+class ProcScanTests(unittest.TestCase):
+    # The scratch tests stand in for own_pids; this holds the real one to
+    # failing loudly when /proc cannot be listed.
+    def test_an_unlistable_proc_raises_instead_of_looking_empty(self):
+        real = os.listdir
+
+        def listdir(path="."):
+            if path == "/proc":
+                raise PermissionError(errno.EACCES, "simulated", path)
+            return real(path)
+        with mock.patch.object(mg.os, "listdir", side_effect=listdir):
+            with self.assertRaises(OSError):
+                list(mg.own_pids(strict=True))
+            with self.assertRaises(OSError):
+                mg.open_paths(mg.Budget(5))
+            self.assertEqual(list(mg.own_pids()), [])
+
+    def test_this_process_is_found(self):
+        self.assertIn(os.getpid(), list(mg.own_pids(strict=True)))
+
 # ------------------------------------------------------------------ output
 
 class OutputTests(unittest.TestCase):
