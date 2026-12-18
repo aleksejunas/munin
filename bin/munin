@@ -25,6 +25,7 @@ shell: arguments are validated and handed to subprocesses as argv lists.
       nothing holds open and that have not changed for H hours.
 """
 
+import errno
 import json
 import os
 import re
@@ -204,10 +205,14 @@ def metrics():
 
 # ---------------------------------------------------------------- processes
 
-def own_pids():
+def own_pids(strict=False):
+    """Our processes. With strict, a /proc that cannot be listed raises
+    instead of looking like a machine with no processes."""
     try:
         entries = os.listdir("/proc")
     except OSError:
+        if strict:
+            raise
         return
     for entry in entries:
         if entry.isdigit():
@@ -757,29 +762,68 @@ def cmd_forget(args):
 
 # ---------------------------------------------------------------- /tmp
 
+GONE = (errno.ENOENT, errno.ESRCH)
+
+
+def unreadable_is_harmless(pid):
+    """The user's service manager, systemd --user (a child of PID 1), and its
+    PAM helper "(sd-pam)" are in every session and can never be read: file
+    capabilities make them non-dumpable. They run none of the user's code and
+    hold no files a scratch folder could be in use by; the services they
+    start are separate processes, read like any other. Any other process we
+    cannot read might hold anything."""
+    def parent_of(p):
+        return bounded_int(process_status(p).get("PPid"), 0, 1 << 30)
+
+    def ours(p):
+        return (process_status(p).get("Uid") or "").split()[:1] == [str(UID)]
+
+    def manager(p):
+        return comm_of(p) == "systemd" and parent_of(p) == 1 and ours(p)
+
+    name = comm_of(pid)
+    if name == "systemd":
+        return manager(pid)
+    return name == "(sd-pam)" and manager(parent_of(pid))
+
+
 def open_paths(budget):
-    """Every path under /tmp an own process holds open or works in."""
-    paths = set()
-    for pid in own_pids():
+    """Every path under /tmp an own process holds open or works in, and the
+    names of own processes whose open files could not be read. A process
+    that exits while it is read holds nothing; one that refuses (setuid,
+    file capabilities, non-dumpable) might hold anything. Raises OSError
+    when /proc itself cannot be listed."""
+    paths, unchecked = set(), set()
+    for pid in own_pids(strict=True):
         if not budget.left():
             break
         base = f"/proc/{pid}"
+        refused = False
         try:
             paths.add(os.readlink(base + "/cwd"))
-        except OSError:
-            pass
+        except OSError as error:
+            if error.errno in GONE:
+                continue
+            refused = True
         try:
             fds = os.listdir(base + "/fd")
-        except OSError:
-            continue
+        except OSError as error:
+            if error.errno in GONE:
+                continue
+            fds = []
+            refused = True
         for fd in fds:
             try:
                 target = os.readlink(f"{base}/fd/{fd}")
-            except OSError:
+            except OSError as error:
+                if error.errno not in GONE:
+                    refused = True
                 continue
             if target.startswith("/tmp/"):
                 paths.add(target)
-    return {p for p in paths if p.startswith("/tmp/")}
+        if refused and not unreadable_is_harmless(pid):
+            unchecked.add(clean_text(comm_of(pid), MAX_NAME) or str(pid))
+    return {p for p in paths if p.startswith("/tmp/")}, sorted(unchecked)
 
 
 def tree_size(path, budget, limit=20000):
@@ -826,7 +870,7 @@ def scratch_root_safe():
     return private_dir(SCRATCH_PARENT) and private_dir(SCRATCH_ROOT)
 
 
-def scratch_dirs(min_age_hours, held, budget):
+def scratch_dirs(min_age_hours, held, budget, complete=True):
     now = time.time()
     dirs = []
     try:
@@ -845,7 +889,7 @@ def scratch_dirs(min_age_hours, held, budget):
             "size": size,
             "ageHours": round(age_hours, 1),
             "inUse": busy,
-            "safe": not busy and not truncated and newest > 0 and age_hours >= min_age_hours
+            "safe": complete and not busy and not truncated and newest > 0 and age_hours >= min_age_hours
                     and clean_text(name, MAX_NAME) == name,
         })
     dirs.sort(key=lambda d: d["size"], reverse=True)
@@ -877,10 +921,14 @@ def big_tmp_entries(held, budget, minimum=50 * 1024 * 1024, top=6):
 
 
 def tmp_details(min_age_hours, budget):
-    held = open_paths(budget)
+    try:
+        held, unchecked = open_paths(budget)
+        complete = not unchecked
+    except OSError:
+        held, unchecked, complete = set(), [], False
     exists = os.path.isdir(SCRATCH_ROOT)
     safe_root = exists and scratch_root_safe()
-    dirs = scratch_dirs(min_age_hours, held, budget) if safe_root else []
+    dirs = scratch_dirs(min_age_hours, held, budget, complete) if safe_root else []
     safe = [d for d in dirs if d["safe"]]
     return {
         "scratchExists": exists,
@@ -891,6 +939,10 @@ def tmp_details(min_age_hours, budget):
         "safeCount": len(safe),
         "safeSize": sum(d["size"] for d in safe),
         "scratch": dirs[:8],
+        # False when it could not be told whether a folder is in use; then
+        # nothing is offered for deletion.
+        "scanComplete": complete,
+        "unchecked": unchecked[:8],
         "big": big_tmp_entries(held, budget),
     }
 
@@ -902,7 +954,13 @@ def cmd_clean_scratch(args):
     if not scratch_root_safe():
         return {"ok": False, "error": "scratch folder is not private"}
     budget = Budget(10)
-    held = open_paths(budget)
+    try:
+        held, unchecked = open_paths(budget)
+    except OSError:
+        return {"ok": False, "error": "could not list processes"}
+    if unchecked:
+        return {"ok": False, "error": "could not check which files some processes hold open",
+                "unchecked": unchecked[:8]}
     if budget.exhausted:
         return {"ok": False, "error": "could not check open files in time"}
     removed, freed, failed = 0, 0, 0

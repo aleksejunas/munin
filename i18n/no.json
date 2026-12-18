@@ -93,6 +93,8 @@
   "herdr.viaHproj": "parkert med hproj",
   "app.inWorkspace": "herdr · %1",
   "tmp.unsafeRoot": "Andre kan skrive til denne mappen, så munin sletter ingenting i den.",
+  "tmp.unchecked": "Ser ikke hva %1 holder åpent, så ingenting slettes. Lukk det og oppdater.",
+  "tmp.scanFailed": "Fikk ikke listet kjørende prosesser, så ingenting slettes.",
   "tmp.nothing": "Ingenting stort i /tmp.",
   "action.restore": "Gjenopprett",
   "action.forget": "Glem",

@@ -49,7 +49,8 @@ optional; without herdr the workspace section is hidden.
 - **Quit** asks an app to end (SIGTERM). **Force** kills it (SIGKILL) on a
   second click.
 - **Clean** deletes scratchpads in `/tmp/claude-$UID/s` that are older than
-  the configured age and that nothing has open.
+  the configured age and that nothing has open. If a process hides its open
+  files from munin, nothing is deleted and the panel names the process.
 
 The lists stop moving while the pointer is over them, so a click lands on
 the row it aimed at.

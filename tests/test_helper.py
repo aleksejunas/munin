@@ -5,6 +5,7 @@ herdr and hproj are replaced by fake executables that record their argv, and
 every filesystem test runs in its own temporary directory.
 """
 
+import errno
 import importlib.machinery
 import importlib.util
 import json
@@ -611,6 +612,22 @@ class ScratchTests(unittest.TestCase):
             patcher = mock.patch.object(mg, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
+        # The scan sees only this test process and the children a test
+        # starts, never the host's own processes: a btop running on the
+        # machine must not decide what a test deletes.
+        self.pids = [os.getpid()]
+
+        def own_pids(strict=False):
+            try:
+                os.listdir("/proc")
+            except OSError:
+                if strict:
+                    raise
+                return
+            yield from self.pids
+        patcher = mock.patch.object(mg, "own_pids", side_effect=own_pids)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.victim = os.path.join(self.base, "victim")
         os.makedirs(self.victim)
         with open(os.path.join(self.victim, "keep"), "w") as handle:
@@ -699,6 +716,75 @@ class ScratchTests(unittest.TestCase):
         entries = mg.scratch_dirs(12, set(), mg.Budget(5))
         self.assertTrue(all(not d["safe"] for d in entries))
 
+
+    # Marketplace review of 0.1.0: a /proc that could not be listed, or a
+    # process whose open files could not be read, looked like "nothing holds
+    # this folder", and cleanup deleted it.
+    def listdir_failing(self, failing):
+        real = os.listdir
+
+        def listdir(path="."):
+            if path in failing:
+                kind = failing[path]
+                code = errno.EACCES if kind is PermissionError else errno.ENOENT
+                raise kind(code, os.strerror(code), path)
+            return real(path)
+        return mock.patch.object(mg.os, "listdir", side_effect=listdir)
+
+    def test_an_unlistable_proc_deletes_nothing(self):
+        old = self.make("old", 48)
+        with self.listdir_failing({"/proc": PermissionError}):
+            result = mg.cmd_clean_scratch(["--scratch-age-hours", "12"])
+            details = mg.tmp_details(12, mg.Budget(5))
+        self.assertFalse(result["ok"], result)
+        self.assertTrue(os.path.exists(old))
+        self.assertFalse(details["scanComplete"])
+        self.assertEqual(details["safeCount"], 0)
+
+    def test_a_process_whose_files_cannot_be_read_blocks_cleanup(self):
+        old = self.make("old", 48)
+        proc = renamed_child("btop")
+        self.addCleanup(stop, proc)
+        self.pids.append(proc.pid)
+        with self.listdir_failing({f"/proc/{proc.pid}/fd": PermissionError}):
+            result = mg.cmd_clean_scratch(["--scratch-age-hours", "12"])
+            details = mg.tmp_details(12, mg.Budget(5))
+        self.assertFalse(result["ok"], result)
+        self.assertIn("btop", result["unchecked"])
+        self.assertTrue(os.path.exists(old))
+        self.assertFalse(details["scanComplete"])
+        self.assertIn("btop", details["unchecked"])
+        self.assertTrue(all(not d["safe"] for d in details["scratch"]))
+
+    def test_a_process_that_exits_mid_scan_does_not_block(self):
+        old = self.make("old", 48)
+        proc = child()
+        self.addCleanup(stop, proc)
+        self.pids.append(proc.pid)
+        with self.listdir_failing({f"/proc/{proc.pid}/fd": FileNotFoundError}):
+            result = mg.cmd_clean_scratch(["--scratch-age-hours", "12"])
+        self.assertTrue(result["ok"], result)
+        self.assertFalse(os.path.exists(old))
+
+    def test_only_the_users_service_manager_is_exempt(self):
+        def check(processes, pid):
+            # processes: pid -> (comm, ppid, uid)
+            comm = mock.patch.object(mg, "comm_of", side_effect=lambda p: processes.get(p, ("",))[0])
+            status = mock.patch.object(mg, "process_status", side_effect=lambda p: (
+                {"PPid": str(processes[p][1]), "Uid": f"{processes[p][2]}\t{processes[p][2]}"}
+                if p in processes else {}))
+            with comm, status:
+                return mg.unreadable_is_harmless(pid)
+        me, other = mg.UID, mg.UID + 1
+        self.assertTrue(check({10: ("systemd", 1, me)}, 10))
+        self.assertTrue(check({11: ("(sd-pam)", 10, me), 10: ("systemd", 1, me)}, 11))
+        self.assertFalse(check({10: ("systemd", 500, me)}, 10))
+        self.assertFalse(check({10: ("systemd", 1, other)}, 10))
+        self.assertFalse(check({11: ("(sd-pam)", 10, me), 10: ("systemd", 500, me)}, 11))
+        self.assertFalse(check({11: ("(sd-pam)", 10, me), 10: ("bash", 1, me)}, 11))
+        self.assertFalse(check({11: ("(sd-pam)", 10, me), 10: ("systemd", 1, other)}, 11))
+        self.assertFalse(check({12: ("btop", 10, me), 10: ("systemd", 1, me)}, 12))
+        self.assertFalse(check({}, 99))
 
 # ------------------------------------------------------------------ output
 

@@ -176,6 +176,18 @@ Item {
     return Model.plain(id, 20)
   }
 
+  // Why cleanup holds back: the processes whose open files munin could not
+  // read, or a process list it could not get at all.
+  function uncheckedText(list) {
+    var names = []
+    if (Array.isArray(list))
+      for (var i = 0; i < list.length && names.length < 4; i++) {
+        var name = Model.plain(list[i], 32)
+        if (name) names.push(name)
+      }
+    return names.length ? strings.t("tmp.unchecked").arg(names.join(", ")) : strings.t("tmp.scanFailed")
+  }
+
   function describeResult(key, result) {
     if (!result) return strings.t("result.failed")
     if (key.indexOf("park:") === 0)
@@ -194,6 +206,8 @@ Item {
       if (skipped > 0) text += " · " + strings.tn("result.skipped", skipped).arg(n(skipped))
       return text
     }
+    if (key === "clean" && !result.ok && !result.removed && Array.isArray(result.unchecked))
+      return uncheckedText(result.unchecked)
     if (key === "clean")
       return result.ok || result.removed
         ? strings.tn("result.cleaned", result.removed || 0).arg(n(result.removed)).arg(fmt(result.freed))
@@ -658,7 +672,8 @@ Item {
             title: root.tmpInfo ? Model.plain(root.tmpInfo.scratchRoot, 80) : ""
             caption: !root.tmpInfo ? "" : (!root.tmpInfo.scratchRootSafe ? strings.t("tmp.unsafeRoot")
               : strings.tn("tmp.scratch", root.tmpInfo.scratchCount).arg(root.n(root.tmpInfo.scratchCount)).arg(root.fmt(root.tmpInfo.scratchSize))
-                + " · " + strings.tn("tmp.safe", root.tmpInfo.safeCount).arg(root.n(root.tmpInfo.safeCount)).arg(root.fmt(root.tmpInfo.safeSize)))
+                + " · " + (root.tmpInfo.scanComplete === false ? root.uncheckedText(root.tmpInfo.unchecked)
+                  : strings.tn("tmp.safe", root.tmpInfo.safeCount).arg(root.n(root.tmpInfo.safeCount)).arg(root.fmt(root.tmpInfo.safeSize))))
             details: strings.t("tmp.rule").arg(root.n(root.config.scratchAgeHours))
             isExpanded: true
 

@@ -93,6 +93,8 @@
   "herdr.viaHproj": "parked with hproj",
   "app.inWorkspace": "herdr · %1",
   "tmp.unsafeRoot": "Others can write to this folder, so munin won't delete anything in it.",
+  "tmp.unchecked": "Can't see what %1 holds open, so nothing is deleted. Close it and refresh.",
+  "tmp.scanFailed": "Couldn't list running processes, so nothing is deleted.",
   "tmp.nothing": "Nothing big in /tmp.",
   "action.restore": "Restore",
   "action.forget": "Forget",

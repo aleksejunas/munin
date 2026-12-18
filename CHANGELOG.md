@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.1.1 (unreleased)
+
+Fixes from the marketplace review of 0.1.0.
+
+- A partial restore no longer deletes the parked layout. It is kept until
+  every tab, pane and session is back, and the panel says how many steps
+  failed.
+- Force's second click only fires for the exact processes it was armed for.
+  A refreshed list that changes them disarms it.
+- Scratchpad cleanup deletes nothing when it cannot tell whether a folder is
+  in use: when processes cannot be listed, or when one of your processes
+  hides its open files. The panel names the process.
+
 ## 0.1.0 (2026-12-17)
 
 First public version.

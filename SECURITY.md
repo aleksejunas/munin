@@ -37,7 +37,9 @@ get an answer within a week.
   itself. A process named like one of them is treated as one. The list only
   protects; renaming a process can make it unkillable from munin, never
   killable.
-- Force-quit needs a second click within four seconds.
+- Force-quit needs a second click within four seconds, on the same
+  processes: the confirmation names them, and a refreshed list that adds,
+  drops or replaces one disarms it.
 
 ## Deleting scratchpads
 
@@ -47,10 +49,19 @@ get an answer within a week.
 - A candidate must have been untouched for the configured age, have no
   open file or working directory in any of your processes, and have a name
   of plain characters.
+- If munin cannot tell whether a folder is in use, it deletes nothing: when
+  it cannot list processes, or when one of your processes refuses to show
+  its open files (a program with file capabilities, such as btop). The
+  panel names the process. Only `systemd --user` and its `(sd-pam)` helper
+  are exempt; they run none of your code and are in every session.
 - Deletion uses Python's symlink-safe `shutil.rmtree` and checks the folder
   again right before it starts.
 
 ## Parked workspaces
+
+- A restore deletes the saved layout only when every tab, pane and session
+  came back. After a partial restore the layout stays, and the panel says
+  how many steps failed.
 
 - Saved layouts live in `~/.local/state/munin/parked` (folder 0700, files
   0600), are written with `O_EXCL | O_NOFOLLOW` and read with `O_NOFOLLOW`
