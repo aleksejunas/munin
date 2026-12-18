@@ -645,17 +645,23 @@ def parked_path(key):
 
 
 def builtin_restore(data):
-    first = True
+    """Rebuild a parked workspace. Returns (workspace_id, failed): the id is
+    None when herdr would not create the workspace at all, and failed names
+    every tab, pane or resume that did not come back, in a fixed vocabulary
+    the panel can count."""
     workspace_id = None
+    failed = []
+    tab_number = 0
     for tab in data["tabs"][:32]:
         if not isinstance(tab, dict):
             continue
         panes = [p for p in as_list(tab.get("panes")) if isinstance(p, dict)][:16]
         if not panes:
             continue
+        tab_number += 1
         cwd = panes[0].get("cwd") if valid_cwd(panes[0].get("cwd")) else HOME
         label = clean_text(tab.get("label"), MAX_LABEL) or "1"
-        if first:
+        if workspace_id is None:
             # herdr takes the argument after a value option as its value, even
             # one that starts with "-", and rejects --option=value: a label
             # like "--focus" from the file stays a label. tests/test_helper.py
@@ -664,26 +670,29 @@ def builtin_restore(data):
                             clean_text(data.get("name"), MAX_LABEL) or "parked", "--focus")
             workspace_id = dig(out, "result", "workspace", "workspace_id")
             if not isinstance(workspace_id, str) or not WORKSPACE_ID.match(workspace_id):
-                return False
-            first = False
+                return None, []
         else:
             out = herdr_run("tab", "create", "--workspace", workspace_id, "--cwd", cwd,
                             "--label", label, "--no-focus")
         pane_id = dig(out, "result", "root_pane", "pane_id")
+        if not isinstance(pane_id, str) or not PANE_ID.match(pane_id):
+            failed.append(f"tab {tab_number}: create")
+            continue
         for index, pane in enumerate(panes):
-            if not isinstance(pane_id, str) or not PANE_ID.match(pane_id):
-                break
             if index > 0:
                 cwd = pane.get("cwd") if valid_cwd(pane.get("cwd")) else HOME
                 out = herdr_run("pane", "split", pane_id, "--direction", "right",
                                 "--cwd", cwd, "--no-focus")
                 pane_id = dig(out, "result", "pane", "pane_id")
                 if not isinstance(pane_id, str) or not PANE_ID.match(pane_id):
+                    # Every pane after this one would split from it.
+                    failed.extend(f"tab {tab_number} pane {n + 1}: split"
+                                  for n in range(index, len(panes)))
                     break
             command = resume_command(pane.get("agent"), pane.get("session"))
-            if command:
-                herdr_run("pane", "run", pane_id, command)
-    return workspace_id is not None
+            if command and herdr_run("pane", "run", pane_id, command) is None:
+                failed.append(f"tab {tab_number} pane {index + 1}: resume")
+    return workspace_id, failed
 
 
 def cmd_parked(_args):
@@ -709,10 +718,16 @@ def cmd_restore(args):
         return {"ok": out.returncode == 0, "via": "hproj"}
     if not HERDR:
         return {"ok": False, "error": "herdr is not installed"}
-    if not builtin_restore(data):
+    workspace_id, failed = builtin_restore(data)
+    if workspace_id is None:
         return {"ok": False, "error": "herdr refused"}
+    if failed:
+        # The record stays until everything in it is back, so what failed can
+        # be restored again (or forgotten) from the panel.
+        return {"ok": False, "partial": True, "via": "munin", "workspace": workspace_id,
+                "failed": failed[:64], "error": "restored partly; the record is kept"}
     os.unlink(path)
-    return {"ok": True, "via": "munin"}
+    return {"ok": True, "via": "munin", "workspace": workspace_id}
 
 
 def cmd_forget(args):

@@ -99,6 +99,7 @@
   "action.forgetTip": "Delete the saved layout; click twice",
   "result.restored": "Workspace restored.",
   "result.restoreFailed": "Couldn't restore the workspace.",
+  "result.restorePartial": { "one": "Restored in part: %1 step failed. The parked copy is kept.", "other": "Restored in part: %1 steps failed. The parked copy is kept." },
   "result.forgotten": "Parked workspace forgotten.",
   "reason.available": "memory is nearly used up",
   "status.noSwapfile": "no swapfile"

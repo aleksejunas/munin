@@ -181,7 +181,10 @@ Item {
     if (key.indexOf("park:") === 0)
       return result.ok ? strings.t("result.parked") : strings.t("result.parkFailed")
     if (key.indexOf("restore:") === 0)
-      return result.ok ? strings.t("result.restored") : strings.t("result.restoreFailed")
+      return result.ok ? strings.t("result.restored")
+        : (result.partial === true && Array.isArray(result.failed)
+          ? strings.tn("result.restorePartial", result.failed.length).arg(n(result.failed.length))
+          : strings.t("result.restoreFailed"))
     if (key.indexOf("forget:") === 0)
       return result.ok ? strings.t("result.forgotten") : strings.t("result.failed")
     if (key.indexOf("term:") === 0 || key.indexOf("kill:") === 0) {

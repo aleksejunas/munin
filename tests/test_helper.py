@@ -484,6 +484,44 @@ class RestoreTests(unittest.TestCase):
         self.assertIn(["pane", "run", "wZ:p1", f"claude --resume {UUID}"], fake.calls())
         self.assertFalse(os.path.exists(path))
 
+    # Marketplace review of 0.1.0: a restore that created the workspace but
+    # lost a tab, a pane or a resume still deleted the parked record, so what
+    # failed could never be tried again.
+    def test_a_partial_restore_keeps_the_record_and_says_what_failed(self):
+        record = {"name": "draupnir", "tabs": [
+            {"label": "1", "panes": [{"cwd": "/tmp", "agent": "claude", "session": UUID},
+                                     {"cwd": "/tmp", "agent": "claude", "session": UUID}]},
+            {"label": "2", "panes": [{"cwd": "/tmp"}]}]}
+        for missing in ("tab create", "pane split", "pane run"):
+            with self.subTest(missing=missing):
+                parked = isolated_state(self)
+                path = self.write(parked, "draupnir-1", record)
+                fake = self.herdr()
+                fixtures = json.loads(open(os.environ["FAKE_FIXTURES"]).read())
+                del fixtures[missing]
+                with open(os.environ["FAKE_FIXTURES"], "w") as handle:
+                    json.dump(fixtures, handle)
+                result = mg.cmd_restore(["munin:draupnir-1"])
+                self.assertFalse(result["ok"], result)
+                self.assertTrue(result["partial"], result)
+                self.assertEqual(result["workspace"], "wZ")
+                self.assertTrue(result["failed"], result)
+                for step in result["failed"]:
+                    self.assertRegex(step, r"^tab [0-9]+( pane [0-9]+)?: (create|split|resume)$")
+                self.assertTrue(os.path.exists(path), missing)
+                self.assertIn("munin:draupnir-1", [e["key"] for e in mg.parked_entries()])
+                self.assertTrue(fake.calls())
+
+    def test_a_refused_workspace_keeps_the_record(self):
+        parked = isolated_state(self)
+        path = self.write(parked, "draupnir-1", {"name": "draupnir", "tabs": [
+            {"label": "1", "panes": [{"cwd": "/tmp"}]}]})
+        FakeHerdr(self, {})
+        result = mg.cmd_restore(["munin:draupnir-1"])
+        self.assertFalse(result["ok"])
+        self.assertFalse(result.get("partial", False))
+        self.assertTrue(os.path.exists(path))
+
     def test_hostile_sessions_and_paths_are_never_run(self):
         parked = isolated_state(self)
         panes = [{"cwd": cwd, "agent": "claude", "session": session}

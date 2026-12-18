@@ -99,6 +99,7 @@
   "action.forgetTip": "Slett det lagrede oppsettet; klikk to ganger",
   "result.restored": "Workspacet er gjenopprettet.",
   "result.restoreFailed": "Klarte ikke å gjenopprette workspacet.",
+  "result.restorePartial": { "one": "Delvis gjenopprettet: %1 steg feilet. Den parkerte kopien er beholdt.", "other": "Delvis gjenopprettet: %1 steg feilet. Den parkerte kopien er beholdt." },
   "result.forgotten": "Det parkerte workspacet er glemt.",
   "reason.available": "minnet er nesten brukt opp",
   "status.noSwapfile": "ingen swapfil"
