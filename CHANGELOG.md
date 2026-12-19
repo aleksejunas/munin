@@ -11,8 +11,10 @@ machines that ran fine.
   the panel still shows them. Full zram turns low memory critical.
 - Only the critical level sends a notification; a warning colours the bar.
   `notifyWarning` brings warning notifications back.
-- New defaults: warning below 10 % available, critical below 6 %, and 30
-  minutes between repeated alerts. A level falls after 30 calm seconds.
+- New defaults: warning below 10 % available, critical below 6 %, but never
+  below 768 MiB and 384 MiB, since the page cache can run out between two
+  samples on any machine. 30 minutes between repeated alerts, and a level
+  falls after 30 calm seconds.
 - Settings: `zramWarnPercent`, `zramCritPercent`, `swapWarnMiB`,
   `swapCritMiB` and `tmpWarnMiB` are gone; `zramFullPercent`,
   `swapGrowthMiB` and `notifyWarning` are new.

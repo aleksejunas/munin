@@ -157,6 +157,21 @@ function zramPercent(m) {
 
 // ------------------------------------------------------------------ levels
 
+// The available-memory lines in bytes: the configured share of RAM, but
+// never below 768 MiB (warning) and 384 MiB (critical). Once the page cache
+// is gone, MemAvailable falls by hundreds of MiB between two samples on any
+// machine; how fast depends on the programs, not on the size of RAM.
+var AVAIL_WARN_FLOOR = 768 * MIB
+var AVAIL_CRIT_FLOOR = 384 * MIB
+
+function availableLines(memory, c) {
+  if (!memory || !(memory.total > 0)) return { warn: 0, crit: 0 }
+  return {
+    warn: Math.max(memory.total * c.availWarnPercent / 100, AVAIL_WARN_FLOOR),
+    crit: Math.max(memory.total * c.availCritPercent / 100, AVAIL_CRIT_FLOOR)
+  }
+}
+
 // Returns the level the numbers call for and the reasons behind it, as
 // catalog keys ("reason.zram", ...), most serious first.
 //
@@ -170,14 +185,15 @@ function zramPercent(m) {
 function evaluate(m, c) {
   var crit = [], warn = []
   if (!m) return { level: LEVEL_OK, reasons: [] }
-  var availPercent = m.memory && m.memory.total > 0 ? 100 * m.memory.available / m.memory.total : 100
+  var lines = availableLines(m.memory, c)
+  var available = m.memory ? m.memory.available : Infinity
   var growthMiB = m.disk && m.disk.growth > 0 ? m.disk.growth / MIB : 0
   var psiSome = m.psi ? m.psi.someAvg10 : 0
-  var short = availPercent < c.availWarnPercent
+  var short = available < lines.warn
 
   if (short && m.zram && zramPercent(m) >= c.zramFullPercent) crit.push("zram")
 
-  if (availPercent < c.availCritPercent) crit.push("available")
+  if (available < lines.crit) crit.push("available")
   else if (short) warn.push("available")
 
   if (c.psiCrit > 0 && psiSome >= c.psiCrit) crit.push("psi")
@@ -377,14 +393,13 @@ function barFigure(m, reasons) {
   return { kind: "zram", value: zramPercent(m) }
 }
 
-// How long until the next sample. Reading /proc is cheap, so once memory is
-// within ten points of the warning line, or an alert is up, munin samples
+// How long until the next sample. Reading /proc is cheap, so once available
+// memory is under twice the warning line, or an alert is up, munin samples
 // every second: fast enough to see a runaway process cross the warning band.
 function pollMs(m, level, c) {
   var slow = c.pollSeconds * 1000
   if (level !== LEVEL_OK) return 1000
-  if (m && m.memory && m.memory.total > 0
-      && 100 * m.memory.available / m.memory.total < c.availWarnPercent + 10) return 1000
+  if (m && m.memory && m.memory.available < 2 * availableLines(m.memory, c).warn) return 1000
   return slow
 }
 

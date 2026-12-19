@@ -191,10 +191,34 @@ test("little available memory raises the level even when zram is calm", () => {
   }, c)
   assert.equal(at(total * 0.5).level, M.LEVEL_OK)
   assert.equal(at(918 * 1048576).level, M.LEVEL_OK)
-  assert.equal(at(Math.round(total * 0.09)).level, M.LEVEL_WARNING)
-  assert.deepEqual(plain(at(Math.round(total * 0.09)).reasons), ["available"])
+  assert.equal(at(600 * 1048576).level, M.LEVEL_WARNING)
+  assert.deepEqual(plain(at(600 * 1048576).reasons), ["available"])
   assert.equal(at(210 * 1048576).level, M.LEVEL_CRITICAL)
   assert.equal(at(210 * 1048576).reasons[0], "available")
+})
+
+// Found on the VM with 0.2's first draft: available fell 899, 442, 42 MiB in
+// consecutive samples (the page cache ran out), and a 10 % line (390 MiB)
+// was skipped straight to critical. How fast memory runs out depends on how
+// fast programs allocate, not on the size of RAM, so the lines never sit
+// below 768 MiB (warning) and 384 MiB (critical).
+test("small machines warn early enough to catch the page-cache cliff", () => {
+  const c = M.config(null)
+  const level = (total, available) => M.evaluate({ memory: { total, available },
+    zram: { size: total, used: 0 }, disk: { size: 0, used: 0, growth: 0 }, psi: { someAvg10: 0 } }, c).level
+  const vm = 4091678720
+  assert.deepEqual([899, 442, 42].map((mib) => level(vm, mib * MiB)),
+    [M.LEVEL_OK, M.LEVEL_WARNING, M.LEVEL_CRITICAL])
+  assert.equal(level(vm, 380 * MiB), M.LEVEL_CRITICAL)
+  // A big machine keeps its percentages: 10 % and 6 % of 16 GiB.
+  assert.equal(level(16 * GiB, 2.3 * GiB), M.LEVEL_OK)
+  assert.equal(level(16 * GiB, 1.5 * GiB), M.LEVEL_WARNING)
+  assert.equal(level(16 * GiB, 0.9 * GiB), M.LEVEL_CRITICAL)
+  const lines = M.availableLines({ total: 16 * GiB }, c)
+  assert.equal(lines.warn, 0.1 * 16 * GiB)
+  assert.equal(lines.crit, 0.06 * 16 * GiB)
+  assert.deepEqual(plain(M.availableLines({ total: 2 * GiB }, c)), { warn: 768 * MiB, crit: 384 * MiB })
+  assert.deepEqual(plain(M.availableLines(null, c)), { warn: 0, crit: 0 })
 })
 
 test("available thresholds are clamped and ordered", () => {
@@ -229,10 +253,13 @@ test("the bar shows the number behind the most serious reason", () => {
 // band (then 15 % to 7 % of 3.9 GiB) between two samples four seconds apart.
 test("sampling speeds up once memory gets tight or an alert is up", () => {
   const c = M.config(null)
-  const m = (availPercent) => ({ memory: { total: 1000, available: availPercent * 10 } })
+  // Fast from twice the warning line: 20 % of 16 GiB, or 1.5 GiB on 4 GiB.
+  const m = (availPercent, total = 16 * GiB) => ({ memory: { total, available: total * availPercent / 100 } })
   assert.equal(M.pollMs(m(60), M.LEVEL_OK, c), 4000)
   assert.equal(M.pollMs(m(19), M.LEVEL_OK, c), 1000)
   assert.equal(M.pollMs(m(21), M.LEVEL_OK, c), 4000)
+  assert.equal(M.pollMs(m(30, 4 * GiB), M.LEVEL_OK, c), 1000)
+  assert.equal(M.pollMs(m(40, 4 * GiB), M.LEVEL_OK, c), 4000)
   assert.equal(M.pollMs(m(60), M.LEVEL_WARNING, c), 1000)
   assert.equal(M.pollMs(null, M.LEVEL_OK, c), 4000)
   assert.equal(M.pollMs(m(60), M.LEVEL_OK, M.config({ pollSeconds: 10 })), 10000)

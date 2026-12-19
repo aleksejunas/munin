@@ -63,8 +63,8 @@ Change them in the bar settings, on munin's entry.
 
 | Setting            | Default | Meaning                                      |
 | ------------------ | ------- | -------------------------------------------- |
-| `availWarnPercent` | 10      | Warn below this much available memory (%)    |
-| `availCritPercent` | 6       | Critical below this much available (%)       |
+| `availWarnPercent` | 10      | Warn below this much available (%, ≥768 MiB) |
+| `availCritPercent` | 6       | Critical below this (%, at least 384 MiB)    |
 | `zramFullPercent`  | 90      | zram this full makes low memory critical     |
 | `swapGrowthMiB`    | 64      | Warn when disk swap grows this much in 1 min |
 | `psiWarn`          | 5       | Warn at PSI some avg10 (%)                   |
