@@ -8,10 +8,9 @@
   "stat.zram": "zram: %1% (%2 data, %3 RAM)",
   "stat.disk": "Disk swap: %1",
   "stat.tmp": "/tmp: %1",
-  "reason.zram": "zram is filling up",
-  "reason.swap": "paging to disk swap",
+  "reason.zram": "zram is full",
+  "reason.swap": "paging to disk now",
   "reason.psi": "the kernel is stalling on memory",
-  "reason.tmp": "/tmp is large",
   "notify.warningTitle": "Memory is getting tight",
   "notify.warningBody": "%1 available · %2",
   "notify.criticalTitle": "Your system is running out of memory",
@@ -104,5 +103,6 @@
   "result.restorePartial": { "one": "Restored in part: %1 step failed. The parked copy is kept.", "other": "Restored in part: %1 steps failed. The parked copy is kept." },
   "result.forgotten": "Parked workspace forgotten.",
   "reason.available": "memory is nearly used up",
-  "status.noSwapfile": "no swapfile"
+  "status.noSwapfile": "no swapfile",
+  "status.diskGrowth": "+%1 in the last minute"
 }

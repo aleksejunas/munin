@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.2.0 (unreleased)
+
+Calmer alerts. 0.1 judged how full things were and complained on busy
+machines that ran fine.
+
+- Levels follow what says the machine is in trouble now: little available
+  memory, PSI stalls, and disk swap growing in the last minute. Pages that
+  sit in swap, a full zram on its own, and a big `/tmp` no longer alert;
+  the panel still shows them. Full zram turns low memory critical.
+- Only the critical level sends a notification; a warning colours the bar.
+  `notifyWarning` brings warning notifications back.
+- New defaults: warning below 10 % available, critical below 6 %, and 30
+  minutes between repeated alerts. A level falls after 30 calm seconds.
+- Settings: `zramWarnPercent`, `zramCritPercent`, `swapWarnMiB`,
+  `swapCritMiB` and `tmpWarnMiB` are gone; `zramFullPercent`,
+  `swapGrowthMiB` and `notifyWarning` are new.
+- The panel's disk swap shows how much it grew in the last minute.
+
 ## 0.1.1 (2026-12-18)
 
 Fixes from the marketplace review of 0.1.0.

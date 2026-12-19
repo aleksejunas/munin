@@ -1,27 +1,29 @@
 # munin
 
 Odin's raven of memory, for the Omarchy bar. munin watches memory pressure
-and warns *before* your machine starts paging to disk, then gives you ways
-to win the memory back: park idle herdr workspaces, quit the biggest apps
-and clear old Claude Code scratchpads.
+and warns when your machine is short on memory or starts paging to disk,
+then gives you ways to win the memory back: park idle herdr workspaces,
+quit the biggest apps and clear old Claude Code scratchpads.
 
 ![munin at the critical level](preview.png)
 
 ## Why another memory plugin
 
-Most memory widgets show one number, how full RAM is. On Omarchy, memory
-runs out in stages: zram compresses what doesn't fit, a swapfile (if you
-have one) takes the rest, and the kernel starts stalling programs. munin
-watches each stage and warns at the first one that looks wrong:
+Most memory widgets show one number, how full RAM is, and complain when
+you simply have a lot open. On Omarchy, memory runs out in stages: zram
+compresses what doesn't fit, a swapfile (if you have one) takes the rest,
+and the kernel starts stalling programs. A full zram, old pages in swap and
+a big `/tmp` are normal on a busy machine that runs fine, so munin only
+counts what says the machine is in trouble *now*:
 
-1. **available memory**, as a share of RAM
-2. **zram** fill, against the size of the zram device
-3. **disk swap** in use, which is when things get slow
-4. **PSI** (`/proc/pressure/memory`), the time tasks spend waiting on memory
-5. **`/tmp`**, which lives in RAM
+1. **available memory**, as a share of RAM, running low
+2. **PSI** (`/proc/pressure/memory`), the time tasks spend waiting on memory
+3. **disk swap growing**, pages written to disk in the last minute
+4. **zram full** while memory is low: nothing left to compress into
 
-It turns yellow at the warning level and red at critical. At critical it
-sends a notification and opens its panel, without taking your keyboard.
+It turns yellow at the warning level and red at critical. Only critical
+interrupts you: a notification, and its panel opens without taking your
+keyboard. The panel still shows zram, disk swap and `/tmp` in full.
 
 ## Install
 
@@ -59,23 +61,21 @@ the row it aimed at.
 
 Change them in the bar settings, on munin's entry.
 
-| Setting           | Default | Meaning                                    |
-| ----------------- | ------- | ------------------------------------------ |
-| `availWarnPercent`| 15      | Warn below this much available memory (%)  |
-| `availCritPercent`| 7       | Critical below this much available (%)     |
-| `zramWarnPercent` | 75      | Warn when zram is this full (%)            |
-| `zramCritPercent` | 90      | Critical when zram is this full (%)        |
-| `swapWarnMiB`     | 100     | Warn when disk swap holds more (MiB)       |
-| `swapCritMiB`     | 512     | Critical when disk swap holds more (MiB)   |
-| `tmpWarnMiB`      | 1536    | Warn when `/tmp` holds more (MiB)          |
-| `psiWarn`         | 5       | Warn at PSI some avg10 (%)                 |
-| `psiCrit`         | 15      | Critical at PSI some avg10 (%)             |
-| `notify`          | true    | Notify when the level rises                |
-| `autoOpen`        | true    | Open the panel by itself at critical       |
-| `cooldownMinutes` | 10      | Minutes between repeated alerts            |
-| `pollSeconds`     | 4       | Seconds between samples (1 when tight)     |
-| `scratchAgeHours` | 12      | Scratchpads count as old after (hours)     |
-| `processCount`    | 8       | Apps listed in the panel                   |
+| Setting            | Default | Meaning                                      |
+| ------------------ | ------- | -------------------------------------------- |
+| `availWarnPercent` | 10      | Warn below this much available memory (%)    |
+| `availCritPercent` | 6       | Critical below this much available (%)       |
+| `zramFullPercent`  | 90      | zram this full makes low memory critical     |
+| `swapGrowthMiB`    | 64      | Warn when disk swap grows this much in 1 min |
+| `psiWarn`          | 5       | Warn at PSI some avg10 (%)                   |
+| `psiCrit`          | 15      | Critical at PSI some avg10 (%)               |
+| `notify`           | true    | Notify at the critical level                 |
+| `notifyWarning`    | false   | Also notify at the warning level             |
+| `autoOpen`         | true    | Open the panel by itself at critical         |
+| `cooldownMinutes`  | 30      | Minutes between repeated alerts              |
+| `pollSeconds`      | 4       | Seconds between samples (1 when tight)       |
+| `scratchAgeHours`  | 12      | Scratchpads count as old after (hours)       |
+| `processCount`     | 8       | Apps listed in the panel                     |
 
 ## IPC and a hotkey
 

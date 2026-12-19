@@ -5,12 +5,14 @@ import qs.Commons
 import qs.Commons as Commons
 import "Model.js" as Model
 
-// Watches memory pressure and warns before the machine starts paging to disk.
+// Watches memory pressure and warns when the machine is short on memory,
+// stalling on it, or paging to disk right now (see Model.evaluate).
 //
 // Every few seconds it reads /proc/meminfo, /proc/swaps, zram's mm_stat and
 // /proc/pressure/memory straight from the kernel (no processes), and /tmp's
-// usage with one `stat -f` every fourth sample. A rising level notifies, and
-// the critical one opens the panel; both respect a cooldown and the snooze.
+// usage with one `stat -f` every 15 seconds. A warning colours the bar; the
+// critical level notifies and opens the panel, within a cooldown and the
+// snooze.
 //
 //   omarchy-shell munin open | close | toggle | status | refresh
 //   omarchy-shell munin snooze 15 | unsnooze
@@ -42,6 +44,8 @@ Item {
   property int calmSamples: 0
   property int sampleCount: 0
   property double lastTmpSample: 0
+  // Disk swap over the last minute, to tell paging now from old pages.
+  property var swapHistory: []
   // Faster sampling near the warning line (see Model.pollMs).
   readonly property int pollMs: Model.pollMs(metrics, level, config)
   property double now: Date.now()
@@ -110,11 +114,13 @@ Item {
       zram = { name: zram.name, size: zram.size, used: zram.used,
                orig: mm.orig, compressed: mm.compressed, memUsed: mm.memUsed }
     }
+    var time = Date.now()
+    swapHistory = Model.recordSwap(swapHistory, time, swap.disk.used)
     var m = {
-      time: Date.now(),
+      time: time,
       memory: Model.parseMeminfo(meminfoFile.text()),
       zram: zram,
-      disk: swap.disk,
+      disk: { size: swap.disk.size, used: swap.disk.used, growth: Model.swapGrowth(swapHistory) },
       psi: Model.parsePsi(psiFile.text()),
       tmp: tmpUsage
     }
@@ -127,8 +133,9 @@ Item {
 
   function applyLevel(result) {
     var previous = level
-    // A level falls only after about 12 calm seconds, at any sample rate.
-    var next = Model.nextLevel(level, result.level, calmSamples, Math.max(3, Math.ceil(12000 / pollMs)))
+    // A level falls only after about 30 calm seconds, at any sample rate, so
+    // numbers hovering on a line don't flicker the bar or alert again.
+    var next = Model.nextLevel(level, result.level, calmSamples, Math.max(3, Math.ceil(30000 / pollMs)))
     calmSamples = next.calm
     reasons = Model.shownReasons(reasons, result, next.level)
     if (next.level === level) return

@@ -75,7 +75,7 @@ for name in sorted(os.listdir(i18n_dir)):
 DYNAMIC = {
     "level.": ["ok", "warning", "critical"],
     "panel.title.": ["ok", "warning", "critical"],
-    "reason.": ["available", "zram", "swap", "psi", "tmp"],
+    "reason.": ["available", "zram", "swap", "psi"],
 }
 for prefix, suffixes in DYNAMIC.items():
     for suffix in suffixes:

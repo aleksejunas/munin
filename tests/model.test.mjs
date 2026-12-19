@@ -16,11 +16,11 @@ const GiB = 1024 ** 3
 const MiB = 1024 ** 2
 const cfg = M.config(null)
 
-function metrics({ zramUsed = 0, disk = 0, tmp = 0, psi = 0 } = {}) {
+function metrics({ zramUsed = 0, disk = 0, growth = 0, tmp = 0, psi = 0, available = 8 * GiB } = {}) {
   return {
-    memory: { total: 16 * GiB, available: 8 * GiB },
+    memory: { total: 16 * GiB, available },
     zram: { size: 8 * GiB, used: zramUsed, memUsed: 0 },
-    disk: { size: 16 * GiB, used: disk },
+    disk: { size: 16 * GiB, used: disk, growth },
     tmp: { size: 8 * GiB, used: tmp },
     psi: { someAvg10: psi, fullAvg10: 0 }
   }
@@ -48,16 +48,51 @@ test("parses mm_stat, PSI, meminfo and statfs", () => {
   assert.deepEqual(plain(M.parseStatfs("garbage")), { size: 0, used: 0 })
 })
 
-test("levels follow the default thresholds", () => {
-  assert.equal(M.evaluate(metrics(), cfg).level, M.LEVEL_OK)
-  assert.equal(M.evaluate(metrics({ zramUsed: 0.76 * 8 * GiB }), cfg).level, M.LEVEL_WARNING)
-  assert.equal(M.evaluate(metrics({ disk: 101 * MiB }), cfg).level, M.LEVEL_WARNING)
-  assert.equal(M.evaluate(metrics({ tmp: 1537 * MiB }), cfg).level, M.LEVEL_WARNING)
-  assert.equal(M.evaluate(metrics({ zramUsed: 0.9 * 8 * GiB }), cfg).level, M.LEVEL_CRITICAL)
-  assert.equal(M.evaluate(metrics({ disk: 513 * MiB }), cfg).level, M.LEVEL_CRITICAL)
-  const r = M.evaluate(metrics({ psi: 15, tmp: 2 * GiB }), cfg)
-  assert.equal(r.level, M.LEVEL_CRITICAL)
-  assert.deepEqual(plain(r.reasons), ["psi", "tmp"])
+// 0.1 judged how full things were, and complained all day on a machine
+// with many apps open and nothing wrong: 14 % available, zram 88 % full,
+// 1 GiB of old pages in disk swap, a big /tmp, and PSI at 0. Levels now
+// follow whether the machine is short or stalling right now.
+test("a full but calm machine is ok", () => {
+  const calm = metrics({ available: 0.14 * 16 * GiB, zramUsed: 0.88 * 8 * GiB,
+    disk: 1058 * MiB, growth: 0, tmp: 1737 * MiB, psi: 0.1 })
+  assert.deepEqual(plain(M.evaluate(calm, cfg)), { level: M.LEVEL_OK, reasons: [] })
+  assert.equal(M.evaluate(metrics({ tmp: 7 * GiB }), cfg).level, M.LEVEL_OK)
+  assert.equal(M.evaluate(metrics({ zramUsed: 8 * GiB }), cfg).level, M.LEVEL_OK)
+  assert.equal(M.evaluate(metrics({ disk: 12 * GiB }), cfg).level, M.LEVEL_OK)
+})
+
+test("levels follow shortage, stalls and paging to disk now", () => {
+  const at = (opts) => plain(M.evaluate(metrics(opts), cfg))
+  assert.deepEqual(at({}), { level: M.LEVEL_OK, reasons: [] })
+  assert.deepEqual(at({ growth: 65 * MiB }), { level: M.LEVEL_WARNING, reasons: ["swap"] })
+  assert.deepEqual(at({ growth: 63 * MiB }), { level: M.LEVEL_OK, reasons: [] })
+  assert.deepEqual(at({ psi: 5 }), { level: M.LEVEL_WARNING, reasons: ["psi"] })
+  assert.deepEqual(at({ psi: 15 }), { level: M.LEVEL_CRITICAL, reasons: ["psi"] })
+  assert.deepEqual(at({ available: 0.09 * 16 * GiB }), { level: M.LEVEL_WARNING, reasons: ["available"] })
+  assert.deepEqual(at({ available: 0.05 * 16 * GiB }), { level: M.LEVEL_CRITICAL, reasons: ["available"] })
+  // Short on memory with zram full: nothing left to compress into.
+  assert.deepEqual(at({ available: 0.09 * 16 * GiB, zramUsed: 0.9 * 8 * GiB }),
+    { level: M.LEVEL_CRITICAL, reasons: ["zram", "available"] })
+  assert.deepEqual(at({ psi: 15, growth: 100 * MiB }), { level: M.LEVEL_CRITICAL, reasons: ["psi", "swap"] })
+})
+
+test("disk swap growth is measured over the last minute", () => {
+  let h = M.recordSwap([], 0, 1000 * MiB)
+  h = M.recordSwap(h, 30000, 1030 * MiB)
+  assert.equal(M.swapGrowth(h), 30 * MiB)
+  h = M.recordSwap(h, 61000, 1100 * MiB)
+  assert.equal(M.swapGrowth(h), 70 * MiB)
+  // Swap that is freed or switched off is no growth.
+  assert.equal(M.swapGrowth(M.recordSwap(h, 62000, 0)), 0)
+  assert.equal(M.swapGrowth([]), 0)
+  assert.equal(M.swapGrowth(null), 0)
+  // A clock that jumps back starts over rather than keeping stale entries.
+  assert.equal(M.recordSwap(h, 1000, 5 * MiB).length, 1)
+  let long = []
+  for (let i = 0; i < 1000; i++) long = M.recordSwap(long, i, i)
+  assert.ok(long.length <= 128)
+  for (const bad of [NaN, -1, "7", null, Infinity])
+    assert.deepEqual(plain(M.recordSwap(plain(h), 63000, bad)), plain(h), String(bad))
 })
 
 test("falling levels wait for calm samples, rising ones don't", () => {
@@ -70,7 +105,9 @@ test("alerts respect cooldown, snooze and settings", () => {
   const now = 10_000_000
   const fresh = { lastNotified: {}, lastAutoOpen: 0, snoozeUntil: 0 }
   assert.deepEqual(plain(M.alertsFor(0, 2, now, cfg, fresh)), { notify: true, open: true })
-  assert.deepEqual(plain(M.alertsFor(0, 1, now, cfg, fresh)), { notify: true, open: false })
+  // A warning only colours the bar unless notifyWarning is on.
+  assert.deepEqual(plain(M.alertsFor(0, 1, now, cfg, fresh)), { notify: false, open: false })
+  assert.deepEqual(plain(M.alertsFor(0, 1, now, M.config({ notifyWarning: true }), fresh)), { notify: true, open: false })
   assert.deepEqual(plain(M.alertsFor(2, 1, now, cfg, fresh)), { notify: false, open: false })
   assert.deepEqual(plain(M.alertsFor(0, 2, now, cfg, { ...fresh, snoozeUntil: now + 1 })), { notify: false, open: false })
   const recent = { lastNotified: { 2: now - 60_000 }, lastAutoOpen: now - 60_000 }
@@ -80,15 +117,18 @@ test("alerts respect cooldown, snooze and settings", () => {
 })
 
 test("settings are clamped and critical never sits below warning", () => {
-  const c = M.config({ zramWarnPercent: 95, zramCritPercent: 50, pollSeconds: 0, swapCritMiB: "x" })
-  assert.equal(c.zramCritPercent, 95)
+  const c = M.config({ zramFullPercent: 10, pollSeconds: 0, swapGrowthMiB: "x" })
+  assert.equal(c.zramFullPercent, 50)
   assert.equal(c.pollSeconds, 2)
-  assert.equal(c.swapCritMiB, 512)
+  assert.equal(c.swapGrowthMiB, 64)
+  assert.equal(c.cooldownMinutes, 30)
+  assert.equal(c.notify, true)
+  assert.equal(c.notifyWarning, false)
 })
 
 test("finds the widget entry in the bar layout", () => {
-  const bar = { layout: { right: [{ id: "x" }, { id: "io.github.aleksejunas.munin", swapWarnMiB: 200 }] } }
-  assert.equal(M.config(M.findEntry(bar, "io.github.aleksejunas.munin")).swapWarnMiB, 200)
+  const bar = { layout: { right: [{ id: "x" }, { id: "io.github.aleksejunas.munin", swapGrowthMiB: 200 }] } }
+  assert.equal(M.config(M.findEntry(bar, "io.github.aleksejunas.munin")).swapGrowthMiB, 200)
   assert.equal(M.findEntry(null, "io.github.aleksejunas.munin"), null)
 })
 
@@ -168,6 +208,7 @@ test("simulating on a machine without a swapfile invents no disk swap", () => {
     disk: { size: 0, used: 0 }, psi: { someAvg10: 0 }, tmp: { size: 0, used: 0 } }
   const m = M.simulate("critical", real)
   assert.equal(m.disk.used, 0)
+  assert.ok(!m.disk.growth)
   assert.equal(M.evaluate(m, M.config(null)).level, M.LEVEL_CRITICAL)
 })
 
@@ -180,16 +221,18 @@ test("the bar shows the number behind the most serious reason", () => {
   assert.ok(f.value > 97)
   assert.deepEqual(plain(M.barFigure(m, ["zram"])), { kind: "zram", value: 10 })
   assert.deepEqual(plain(M.barFigure(m, ["swap"])), { kind: "swap", value: 0 })
+  assert.equal(M.barFigure(m, ["tmp"]).kind, "zram")
   assert.equal(M.barFigure(null, []).kind, "zram")
 })
 
 // Found on the VM: a process eating 100 MiB/s crossed the whole warning
-// band (15 % to 7 % of 3.9 GiB) between two samples four seconds apart.
+// band (then 15 % to 7 % of 3.9 GiB) between two samples four seconds apart.
 test("sampling speeds up once memory gets tight or an alert is up", () => {
   const c = M.config(null)
   const m = (availPercent) => ({ memory: { total: 1000, available: availPercent * 10 } })
   assert.equal(M.pollMs(m(60), M.LEVEL_OK, c), 4000)
-  assert.equal(M.pollMs(m(24), M.LEVEL_OK, c), 1000)
+  assert.equal(M.pollMs(m(19), M.LEVEL_OK, c), 1000)
+  assert.equal(M.pollMs(m(21), M.LEVEL_OK, c), 4000)
   assert.equal(M.pollMs(m(60), M.LEVEL_WARNING, c), 1000)
   assert.equal(M.pollMs(null, M.LEVEL_OK, c), 4000)
   assert.equal(M.pollMs(m(60), M.LEVEL_OK, M.config({ pollSeconds: 10 })), 10000)
@@ -220,6 +263,7 @@ test("a simulation only ever makes things look worse", () => {
   assert.ok(sim.zram.used >= real.zram.used)
   assert.ok(sim.psi.someAvg10 >= real.psi.someAvg10)
   assert.ok(sim.disk.used >= real.disk.used)
+  assert.ok(M.simulate("critical", real).disk.growth >= 64 * 2 ** 20)
 })
 
 // Marketplace review of 0.1.0: Force was armed for an app group, and the
@@ -242,4 +286,12 @@ test("a Force confirmation is bound to the exact processes it was armed for", ()
   assert.equal(M.confirmStillValid(armed, null), false)
   assert.equal(M.confirmStillValid("", []), true)
   assert.equal(M.confirmStillValid("forget:munin:x", []), true)
+})
+
+test("manifest defaults and settings match the model", () => {
+  const manifest = JSON.parse(readFileSync(new URL("../manifest.json", import.meta.url), "utf8"))
+  assert.deepEqual(manifest.barWidget.defaults, plain(M.DEFAULTS))
+  for (const entry of manifest.barWidget.schema)
+    assert.equal(entry.defaultValue, M.DEFAULTS[entry.key], entry.key)
+  assert.deepEqual(manifest.barWidget.schema.map((e) => e.key).sort(), Object.keys(M.DEFAULTS).sort())
 })

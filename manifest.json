@@ -25,18 +25,16 @@
     "defaultSection": "right",
     "defaults": {
       "pollSeconds": 4,
-      "availWarnPercent": 15,
-      "availCritPercent": 7,
-      "zramWarnPercent": 75,
-      "zramCritPercent": 90,
-      "swapWarnMiB": 100,
-      "swapCritMiB": 512,
-      "tmpWarnMiB": 1536,
+      "availWarnPercent": 10,
+      "availCritPercent": 6,
+      "zramFullPercent": 90,
+      "swapGrowthMiB": 64,
       "psiWarn": 5,
       "psiCrit": 15,
       "notify": true,
+      "notifyWarning": false,
       "autoOpen": true,
-      "cooldownMinutes": 10,
+      "cooldownMinutes": 30,
       "scratchAgeHours": 12,
       "processCount": 8
     },
@@ -48,7 +46,7 @@
         "min": 1,
         "max": 50,
         "step": 1,
-        "defaultValue": 15
+        "defaultValue": 10
       },
       {
         "key": "availCritPercent",
@@ -57,52 +55,27 @@
         "min": 1,
         "max": 50,
         "step": 1,
-        "defaultValue": 7
+        "defaultValue": 6
       },
       {
-        "key": "zramWarnPercent",
+        "key": "zramFullPercent",
         "type": "integer",
-        "label": "Warn when zram is this full (%)",
-        "min": 10,
+        "label": "zram counts as full at (%)",
+        "min": 50,
         "max": 100,
         "step": 5,
-        "defaultValue": 75
+        "defaultValue": 90,
+        "description": "Full zram turns low available memory critical: nothing is left to compress into."
       },
       {
-        "key": "zramCritPercent",
+        "key": "swapGrowthMiB",
         "type": "integer",
-        "label": "Critical when zram is this full (%)",
-        "min": 10,
-        "max": 100,
-        "step": 5,
-        "defaultValue": 90
-      },
-      {
-        "key": "swapWarnMiB",
-        "type": "integer",
-        "label": "Warn when disk swap holds more than (MiB)",
+        "label": "Warn when disk swap grows this much in a minute (MiB)",
         "min": 1,
         "max": 16384,
-        "step": 50,
-        "defaultValue": 100
-      },
-      {
-        "key": "swapCritMiB",
-        "type": "integer",
-        "label": "Critical when disk swap holds more than (MiB)",
-        "min": 1,
-        "max": 16384,
-        "step": 64,
-        "defaultValue": 512
-      },
-      {
-        "key": "tmpWarnMiB",
-        "type": "integer",
-        "label": "Warn when /tmp holds more than (MiB)",
-        "min": 64,
-        "max": 65536,
-        "step": 256,
-        "defaultValue": 1536
+        "step": 16,
+        "defaultValue": 64,
+        "description": "Pages that sit in swap are harmless; this catches paging to disk as it happens."
       },
       {
         "key": "psiWarn",
@@ -127,8 +100,15 @@
       {
         "key": "notify",
         "type": "boolean",
-        "label": "Send a notification when the level rises",
+        "label": "Send a notification at the critical level",
         "defaultValue": true
+      },
+      {
+        "key": "notifyWarning",
+        "type": "boolean",
+        "label": "Also send a notification at the warning level",
+        "defaultValue": false,
+        "description": "Off: a warning only colours the bar."
       },
       {
         "key": "autoOpen",
@@ -139,11 +119,11 @@
       {
         "key": "cooldownMinutes",
         "type": "integer",
-        "label": "Minutes between repeated alerts",
+        "label": "Minutes between repeated notifications",
         "min": 1,
         "max": 240,
         "step": 5,
-        "defaultValue": 10
+        "defaultValue": 30
       },
       {
         "key": "pollSeconds",

@@ -524,7 +524,10 @@ Item {
               caption: strings.t("status.disk")
               readonly property bool hasSwapfile: !!(stats.m && stats.m.disk && stats.m.disk.size > 0)
               value: hasSwapfile ? root.fmt(stats.m.disk.used) : "–"
-              detail: hasSwapfile ? strings.t("status.ofTotal").arg(root.fmt(stats.m.disk.size)) : strings.t("status.noSwapfile")
+              // Growing now is what matters; old pages in swap are harmless.
+              detail: !hasSwapfile ? strings.t("status.noSwapfile")
+                : (stats.m.disk.growth >= Model.MIB ? strings.t("status.diskGrowth").arg(root.fmt(stats.m.disk.growth))
+                  : strings.t("status.ofTotal").arg(root.fmt(stats.m.disk.size)))
               hot: stats.reasons.indexOf("swap") !== -1
             }
             Stat {
@@ -533,7 +536,7 @@ Item {
               value: stats.m && stats.m.tmp ? root.fmt(stats.m.tmp.used) : "–"
               detail: stats.m && stats.m.psi
                 ? strings.t("status.psi").arg(Commons.I18n.formatNumber(stats.m.psi.someAvg10, 1)) : ""
-              hot: stats.reasons.indexOf("tmp") !== -1 || stats.reasons.indexOf("psi") !== -1
+              hot: stats.reasons.indexOf("psi") !== -1
             }
           }
 

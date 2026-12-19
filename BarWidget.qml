@@ -31,7 +31,7 @@ BarWidget {
   readonly property var figure: metrics
     ? Model.barFigure(metrics, reasons)
     : { kind: "zram", value: zramPercent }
-  readonly property string figureText: figure.kind === "swap" || figure.kind === "tmp"
+  readonly property string figureText: figure.kind === "swap"
     ? Model.bytes(figure.value, Commons.I18n.formatNumber)
     : strings.t("bar.percent").arg(Commons.I18n.formatNumber(Math.round(figure.value)))
   readonly property string label: alerting && !vertical ? glyph + " " + figureText : glyph

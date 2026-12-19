@@ -15,18 +15,16 @@ var MIB = 1024 * 1024
 
 var DEFAULTS = {
   pollSeconds: 4,
-  availWarnPercent: 15,
-  availCritPercent: 7,
-  zramWarnPercent: 75,
-  zramCritPercent: 90,
-  swapWarnMiB: 100,
-  swapCritMiB: 512,
-  tmpWarnMiB: 1536,
+  availWarnPercent: 10,
+  availCritPercent: 6,
+  zramFullPercent: 90,
+  swapGrowthMiB: 64,
   psiWarn: 5,
   psiCrit: 15,
   notify: true,
+  notifyWarning: false,
   autoOpen: true,
-  cooldownMinutes: 10,
+  cooldownMinutes: 30,
   scratchAgeHours: 12,
   processCount: 8
 }
@@ -63,14 +61,12 @@ function config(entry) {
     pollSeconds: num(e.pollSeconds, d.pollSeconds, 2, 30),
     availWarnPercent: num(e.availWarnPercent, d.availWarnPercent, 1, 50),
     availCritPercent: num(e.availCritPercent, d.availCritPercent, 1, 50),
-    zramWarnPercent: num(e.zramWarnPercent, d.zramWarnPercent, 10, 100),
-    zramCritPercent: num(e.zramCritPercent, d.zramCritPercent, 10, 100),
-    swapWarnMiB: num(e.swapWarnMiB, d.swapWarnMiB, 1, 1048576),
-    swapCritMiB: num(e.swapCritMiB, d.swapCritMiB, 1, 1048576),
-    tmpWarnMiB: num(e.tmpWarnMiB, d.tmpWarnMiB, 64, 1048576),
+    zramFullPercent: num(e.zramFullPercent, d.zramFullPercent, 50, 100),
+    swapGrowthMiB: num(e.swapGrowthMiB, d.swapGrowthMiB, 1, 1048576),
     psiWarn: num(e.psiWarn, d.psiWarn, 0, 100),
     psiCrit: num(e.psiCrit, d.psiCrit, 0, 100),
     notify: bool(e.notify, d.notify),
+    notifyWarning: bool(e.notifyWarning, d.notifyWarning),
     autoOpen: bool(e.autoOpen, d.autoOpen),
     cooldownMinutes: num(e.cooldownMinutes, d.cooldownMinutes, 1, 240),
     scratchAgeHours: num(e.scratchAgeHours, d.scratchAgeHours, 1, 720),
@@ -78,8 +74,6 @@ function config(entry) {
   }
   // A critical threshold below its warning would skip the warning step.
   c.availCritPercent = Math.min(c.availCritPercent, c.availWarnPercent)
-  c.zramCritPercent = Math.max(c.zramCritPercent, c.zramWarnPercent)
-  c.swapCritMiB = Math.max(c.swapCritMiB, c.swapWarnMiB)
   return c
 }
 
@@ -165,33 +159,70 @@ function zramPercent(m) {
 
 // Returns the level the numbers call for and the reasons behind it, as
 // catalog keys ("reason.zram", ...), most serious first.
+//
+// Levels follow whether the machine is short or stalling now, never how full
+// something is: many open apps leave zram full, old pages in disk swap and a
+// big /tmp on a machine that runs fine. So:
+//   - little available memory (what is left after zram and caches),
+//   - PSI, the share of time tasks stall waiting for memory,
+//   - disk swap growing now (pages written to disk in the last minute),
+//   - zram full turns a memory shortage critical: nothing left to compress.
 function evaluate(m, c) {
   var crit = [], warn = []
   if (!m) return { level: LEVEL_OK, reasons: [] }
-  var zp = zramPercent(m)
-  var swapMiB = m.disk ? m.disk.used / MIB : 0
-  var tmpMiB = m.tmp ? m.tmp.used / MIB : 0
-  var psiSome = m.psi ? m.psi.someAvg10 : 0
-  // Omarchy swaps to zram only, and the kernel fills zram late: on a stock
-  // install memory runs out with zram nearly empty. What is left counts.
   var availPercent = m.memory && m.memory.total > 0 ? 100 * m.memory.available / m.memory.total : 100
+  var growthMiB = m.disk && m.disk.growth > 0 ? m.disk.growth / MIB : 0
+  var psiSome = m.psi ? m.psi.someAvg10 : 0
+  var short = availPercent < c.availWarnPercent
+
+  if (short && m.zram && zramPercent(m) >= c.zramFullPercent) crit.push("zram")
 
   if (availPercent < c.availCritPercent) crit.push("available")
-  else if (availPercent < c.availWarnPercent) warn.push("available")
-
-  if (m.zram && zp >= c.zramCritPercent) crit.push("zram")
-  else if (m.zram && zp >= c.zramWarnPercent) warn.push("zram")
-
-  if (swapMiB > c.swapCritMiB) crit.push("swap")
-  else if (swapMiB > c.swapWarnMiB) warn.push("swap")
+  else if (short) warn.push("available")
 
   if (c.psiCrit > 0 && psiSome >= c.psiCrit) crit.push("psi")
   else if (c.psiWarn > 0 && psiSome >= c.psiWarn) warn.push("psi")
 
-  if (tmpMiB > c.tmpWarnMiB) warn.push("tmp")
+  if (growthMiB >= c.swapGrowthMiB) warn.push("swap")
 
   var level = crit.length ? LEVEL_CRITICAL : (warn.length ? LEVEL_WARNING : LEVEL_OK)
   return { level: level, reasons: crit.concat(warn) }
+}
+
+// How much disk swap grew within the last minute. history is a list of
+// { t, used } samples, kept by recordSwap.
+var SWAP_WINDOW_MS = 60000
+
+function swapSample(e) {
+  return !!e && typeof e.t === "number" && isFinite(e.t)
+    && typeof e.used === "number" && isFinite(e.used) && e.used >= 0
+}
+
+function recordSwap(history, t, used) {
+  var list = Array.isArray(history) ? history : []
+  var sample = { t: t, used: used }
+  var valid = swapSample(sample)
+  var out = []
+  for (var i = 0; i < list.length; i++) {
+    var e = list[i]
+    if (!swapSample(e)) continue
+    // Entries from a clock that has since jumped back are dropped too.
+    if (valid && (e.t < t - SWAP_WINDOW_MS || e.t > t)) continue
+    out.push({ t: e.t, used: e.used })
+  }
+  if (valid) out.push(sample)
+  return out.length > 128 ? out.slice(out.length - 128) : out
+}
+
+function swapGrowth(history) {
+  if (!Array.isArray(history)) return 0
+  var low = Infinity, last = null
+  for (var i = 0; i < history.length; i++) {
+    if (!swapSample(history[i])) continue
+    low = Math.min(low, history[i].used)
+    last = history[i].used
+  }
+  return last === null ? 0 : Math.max(0, last - low)
 }
 
 // Rising is immediate; falling waits for `settle` calm samples in a row so a
@@ -220,7 +251,9 @@ function alertsFor(previous, level, now, c, state) {
   if (now < (state.snoozeUntil || 0)) return out
   var cooldown = c.cooldownMinutes * 60000
   var last = (state.lastNotified && state.lastNotified[level]) || 0
-  out.notify = c.notify && now - last >= cooldown
+  // A warning colours the bar; only critical interrupts, unless asked to.
+  var wanted = level === LEVEL_CRITICAL ? c.notify : c.notifyWarning
+  out.notify = wanted && now - last >= cooldown
   out.open = level === LEVEL_CRITICAL && c.autoOpen
     && now - (state.lastAutoOpen || 0) >= cooldown
   return out
@@ -305,7 +338,7 @@ function simulate(name, real) {
   var GiB = 1024 * MIB
   m.memory = m.memory || { total: 16 * GiB, available: 0, shmem: 0 }
   m.zram = m.zram || { name: "/dev/zram0", size: 8 * GiB, used: 0, orig: 0, compressed: 0, memUsed: 0 }
-  m.disk = m.disk || { size: 16 * GiB, used: 0 }
+  m.disk = m.disk || { size: 16 * GiB, used: 0, growth: 0 }
   m.psi = m.psi || { someAvg10: 0, fullAvg10: 0 }
   m.tmp = m.tmp || { size: 8 * GiB, used: 0 }
   // Only ever worse than the real numbers, so a simulation, forgotten or
@@ -313,10 +346,13 @@ function simulate(name, real) {
   var critical = name === "critical"
   m.zram.used = Math.max(m.zram.used, Math.round(m.zram.size * (critical ? 0.95 : 0.8)))
   m.zram.memUsed = Math.max(m.zram.memUsed, Math.round(m.zram.used / 3))
-  m.memory.available = Math.min(m.memory.available, Math.round(m.memory.total * (critical ? 0.03 : 0.1)))
+  m.memory.available = Math.min(m.memory.available, Math.round(m.memory.total * (critical ? 0.03 : 0.09)))
   if (critical) {
     // Only a machine with a swapfile can page to it.
-    if (m.disk.size > 0) m.disk.used = Math.min(m.disk.size, Math.max(m.disk.used, 700 * MIB))
+    if (m.disk.size > 0) {
+      m.disk.used = Math.min(m.disk.size, Math.max(m.disk.used, 700 * MIB))
+      m.disk.growth = Math.max(m.disk.growth || 0, 128 * MIB)
+    }
     m.psi.someAvg10 = Math.max(m.psi.someAvg10, 22)
   }
   m.simulated = name
@@ -330,7 +366,7 @@ function validParkedKey(key) { return typeof key === "string" && PARKED_KEY.test
 // The figure the bar shows beside its glyph while alerting: the number
 // behind the most serious reason, so the bar never shows a calm zram 10 %
 // while memory runs out. Returns { kind, value }: "used" and "zram" and
-// "psi" are percentages, "swap" and "tmp" are bytes.
+// "psi" are percentages, "swap" is bytes.
 function barFigure(m, reasons) {
   var top = reasons && reasons.length ? reasons[0] : "zram"
   if (!m) return { kind: "zram", value: 0 }
@@ -338,7 +374,6 @@ function barFigure(m, reasons) {
     return { kind: "used", value: 100 - 100 * m.memory.available / m.memory.total }
   if (top === "swap" && m.disk) return { kind: "swap", value: m.disk.used }
   if (top === "psi" && m.psi) return { kind: "psi", value: m.psi.someAvg10 }
-  if (top === "tmp" && m.tmp) return { kind: "tmp", value: m.tmp.used }
   return { kind: "zram", value: zramPercent(m) }
 }
 

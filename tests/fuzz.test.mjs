@@ -71,7 +71,7 @@ function generator(random) {
       default: {
         const o = {}
         for (let i = int(5); i > 0; i--) o[pick(["total", "available", "size", "used", "memUsed",
-          "someAvg10", "pollSeconds", "zramWarnPercent", "availCritPercent", "level", "auto",
+          "someAvg10", "pollSeconds", "zramFullPercent", "swapGrowthMiB", "availCritPercent", "level", "auto",
           "name", "__proto__", "constructor", text().slice(0, 8)])] = value(depth + 1)
         return o
       }
@@ -150,8 +150,8 @@ test(`settings and helper output survive hostile values (seed ${SEED})`, () => {
         assert.equal(typeof c[key], typeof M.DEFAULTS[key], `${key} is ${c[key]}`)
         if (typeof c[key] === "number") assert.ok(Number.isFinite(c[key]), `${key} is ${c[key]}`)
       }
-      assert.ok(c.zramCritPercent >= c.zramWarnPercent)
-      assert.ok(c.swapCritMiB >= c.swapWarnMiB)
+      assert.ok(c.zramFullPercent >= 50 && c.zramFullPercent <= 100)
+      assert.ok(c.swapGrowthMiB >= 1)
       assert.ok(c.availCritPercent <= c.availWarnPercent)
       assert.ok(c.pollSeconds >= 1)
 
@@ -184,7 +184,7 @@ test(`a simulation never lowers any real number (seed ${SEED})`, () => {
       time: 1,
       memory: { total, available: Math.round(total * g.int(101) / 100), shmem: 0 },
       zram: { size: total, used: Math.round(total * g.int(101) / 100), memUsed: g.int(1e9) },
-      disk: g.int(2) ? { size: 0, used: 0 } : { size: 2 ** 33, used: g.int(2 ** 33) },
+      disk: g.int(2) ? { size: 0, used: 0, growth: 0 } : { size: 2 ** 33, used: g.int(2 ** 33), growth: g.int(2 ** 30) },
       psi: { someAvg10: g.int(10000) / 100, fullAvg10: 0 },
       tmp: { size: 2 ** 33, used: g.int(2 ** 31) },
     }
@@ -195,8 +195,25 @@ test(`a simulation never lowers any real number (seed ${SEED})`, () => {
       assert.ok(sim.zram.used >= real.zram.used)
       assert.ok(sim.disk.used >= real.disk.used && sim.disk.used <= Math.max(sim.disk.size, real.disk.used))
       assert.ok(sim.psi.someAvg10 >= real.psi.someAvg10)
+      assert.ok((sim.disk.growth || 0) >= (real.disk.growth || 0))
     }
     assert.equal(M.simulate(g.text(), real), null)
+  }
+})
+
+test(`disk swap growth stays bounded and never negative (seed ${SEED})`, () => {
+  const g = generator(rng(SEED + 4))
+  for (let i = 0; i < RUNS; i++) {
+    let history = g.int(4) ? [] : g.value()
+    let t = g.int(1e6)
+    for (let step = 0; step < 40; step++) {
+      t += g.int(5) ? g.int(5000) : -g.int(100000)
+      const used = g.int(4) ? g.int(2 ** 34) : g.value()
+      history = M.recordSwap(history, g.int(10) ? t : g.value(), used)
+      const growth = M.swapGrowth(history)
+      assert.ok(Number.isFinite(growth) && growth >= 0, `run ${i}: growth ${growth}`)
+      assert.ok(!Array.isArray(history) || history.length <= 128)
+    }
   }
 })
 

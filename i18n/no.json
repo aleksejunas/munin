@@ -8,10 +8,9 @@
   "stat.zram": "zram: %1 % (%2 data, %3 RAM)",
   "stat.disk": "Disk-swap: %1",
   "stat.tmp": "/tmp: %1",
-  "reason.zram": "zram fylles opp",
-  "reason.swap": "swapper til disk",
+  "reason.zram": "zram er full",
+  "reason.swap": "swapper til disk nå",
   "reason.psi": "kjernen venter på minne",
-  "reason.tmp": "/tmp er stor",
   "notify.warningTitle": "Det begynner å bli trangt om minnet",
   "notify.warningBody": "%1 tilgjengelig · %2",
   "notify.criticalTitle": "Systemet ditt går tom for minne",
@@ -104,5 +103,6 @@
   "result.restorePartial": { "one": "Delvis gjenopprettet: %1 steg feilet. Den parkerte kopien er beholdt.", "other": "Delvis gjenopprettet: %1 steg feilet. Den parkerte kopien er beholdt." },
   "result.forgotten": "Det parkerte workspacet er glemt.",
   "reason.available": "minnet er nesten brukt opp",
-  "status.noSwapfile": "ingen swapfil"
+  "status.noSwapfile": "ingen swapfil",
+  "status.diskGrowth": "+%1 siste minutt"
 }
